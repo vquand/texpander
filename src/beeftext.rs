@@ -76,6 +76,7 @@ pub fn import(json: &str, store: &mut Store) -> Result<Report, String> {
             switch_to: None, // Beeftext has no input sources
             matching: matching_of(c),
             case_sensitive: case_of(c),
+            html: false, // Beeftext snippets are plain text
             uses: 0,
             created: date_of(c, &["creationDateTime", "created"]),
             modified: date_of(c, &["modificationDateTime", "lastModified", "modified"]),

@@ -27,6 +27,9 @@ const IFACE = `<node>
   </interface>
 </node>`;
 
+/** The unshifted key of each shifted symbol on a US keyboard. */
+const SHIFTED = Object.fromEntries([...'!@#$%^&*()_+{}|:"<>?~'].map((c, i) => [c, "1234567890-=[]\\;',./`"[i]]));
+
 export default class Sandbox {
     enable() {
         this._kb = Clutter.get_default_backend().get_default_seat()
@@ -63,8 +66,9 @@ export default class Sandbox {
     Type(text) {
         let t = GLib.get_monotonic_time();
         for (const ch of text) {
-            // Hold Shift by hand for capitals: a nested shell does not add it for us.
-            const lower = ch.toLowerCase();
+            // Hold Shift by hand for capitals and shifted symbols (US layout): a nested shell does
+            // not add it for us.
+            const lower = SHIFTED[ch] ?? ch.toLowerCase();
             const shift = lower !== ch && [...lower].length === 1;
             const k = Clutter.unicode_to_keysym((shift ? lower : ch).codePointAt(0));
             if (shift)
@@ -119,9 +123,10 @@ export default class Sandbox {
 
     /** Switch input source by id, as the user would with Super+Space. */
     SetInputSource(id) {
-        const source = Object.values(Keyboard.getInputSourceManager().inputSources).find(s => s.id === id);
+        const sources = Object.values(Keyboard.getInputSourceManager().inputSources);
+        const source = sources.find(s => s.id === id);
         if (!source)
-            throw new Error(`no input source ${id}`);
+            throw new Error(`no input source ${id} (have ${sources.map(s => s.id).join(', ')})`);
         source.activate(true);
     }
 

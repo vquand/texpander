@@ -1,10 +1,13 @@
-// Texpander's GNOME Shell side (TEX-3, TEX-7, TEX-8, TEX-14, TEX-16, TEX-17 to TEX-22).
+// Texpander's GNOME Shell side (TEX-3, TEX-7, TEX-8, TEX-14, TEX-16, TEX-17 to TEX-25).
 //
 // It opens the picker (`texpander pick --json`) from its own global shortcut or from the D-Bus
 // method io.github.vquand.Texpander.Pick (which the Zalem wheel slice calls), then inserts the
 // result by clipboard paste: save the clipboard, put the snippet on it, wait for focus to go back
 // to the window that had it, press Ctrl+V (Ctrl+Shift+V in terminals) on a Clutter virtual
-// keyboard, press Left to reach #{cursor}, and put the old clipboard back.
+// keyboard, press Left to reach #{cursor}, and put the old clipboard back. A rich text snippet
+// goes on the clipboard as HTML and plain text together (TEX-24). A snippet with #{key:…},
+// #{shortcut:…} or #{delay:…} comes as steps, done in order: paste a run of text, press keys,
+// wait (TEX-23).
 //
 // Pasted text skips the input method, so ibus-bamboo cannot garble it. Only texpander's own
 // pick ever sends a paste; the user's own Ctrl+V never triggers anything.
@@ -24,6 +27,10 @@
 // what Bamboo sends to the app (see bamboo.js) to know how much to erase. A word Bamboo is still
 // composing is committed first with a Shift tap. When the text can't be matched to the keyword,
 // nothing is expanded.
+//
+// Emoji shortcodes (opt-in, the emoji-shortcodes setting, TEX-25): the watcher also reports a
+// typed :name:, and the extension pastes its emoji in place, except in the window classes of
+// emoji-excluded-wm-classes.
 
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
@@ -37,8 +44,9 @@ import * as Keyboard from 'resource:///org/gnome/shell/ui/status/keyboard.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-import {expandMode, isKeyAfter, parseRequest, withSuffix} from './autoexpand.js';
+import {emojiAllowed, expandMode, isKeyAfter, parseRequest, withSuffix} from './autoexpand.js';
 import {ImeTail, findErase} from './bamboo.js';
+import {setRichClipboard, stopRichClipboard} from './clipboard.js';
 import {clipboardEnv, pasteChord, parsePickOutput} from './insert.js';
 import {findSource, isBamboo, sourceLabel, sourceLang} from './inputsource.js';
 
@@ -80,6 +88,14 @@ const getClipboardText = () => new Promise(resolve => {
 });
 
 const setClipboardText = text => St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, text);
+
+
+/** Wait until `ms` milliseconds have gone by since the monotonic time `since` (in µs). */
+const sleepSince = async (since, ms) => {
+    const left = ms - (GLib.get_monotonic_time() - since) / 1000;
+    if (left > 0)
+        await sleep(Math.ceil(left));
+};
 
 export default class TexpanderExtension extends Extension {
     enable() {
@@ -124,6 +140,7 @@ export default class TexpanderExtension extends Extension {
                 this._syncWatch();
             },
             'changed::auto-expand-excluded-wm-classes', () => this._sendState(),
+            'changed::emoji-shortcodes', () => this._sendEmoji(),
             this);
         global.display.connectObject('notify::focus-window', () => this._focusMoved(), this);
         // A shell dialog, the lock screen or the overview takes the keyboard without moving window
@@ -135,6 +152,7 @@ export default class TexpanderExtension extends Extension {
     }
 
     disable() {
+        stopRichClipboard();
         this._stopWatch();
         this._ime = null;
         this._settings?.disconnectObject(this);
@@ -189,6 +207,10 @@ export default class TexpanderExtension extends Extension {
         const mode = this._expandMode();
         if (mode === null || (mode === 'vi') !== (req.bamboo !== null))
             return;
+        if (req.emoji !== null && !(this._settings.get_boolean('emoji-shortcodes') &&
+            emojiAllowed(global.display.focus_window?.get_wm_class() ?? null,
+                this._settings.get_strv('emoji-excluded-wm-classes'))))
+            return;
         this._busy = true;
         this._keyAfterHit = false;
         // Under Bamboo the count is taken a little later, after Bamboo has caught up. A key the
@@ -206,6 +228,11 @@ export default class TexpanderExtension extends Extension {
             }
             const target = global.display.focus_window;
             const saved = await getClipboardText();
+            if (req.emoji !== null) {
+                // The emoji is pasted like a snippet; there is nothing for texpander to expand.
+                await this._insert(target, saved, parsePickOutput(JSON.stringify({text: req.emoji})), erase);
+                return;
+            }
             // The clipboard goes on stdin, which has no size limit.
             const out = await this._runTexpander(['expand', '--json', req.keyword], null, saved ?? '');
             if (out !== null)
@@ -291,43 +318,88 @@ export default class TexpanderExtension extends Extension {
     }
 
     /**
-     * Paste `text` into `target` once it has focus again: erase `erase` characters first, press
-     * Left for #{cursor}, switch the input source if asked, then put the user's clipboard back.
-     * When `stop` says so just before erasing, nothing is erased or pasted.
+     * Paste the snippet into `target` once it has focus again: erase `erase` characters first,
+     * do its steps (paste each run of text, press keys, wait), press Left for #{cursor}, switch the
+     * input source if asked, then put the user's clipboard back. When `stop` says so just before
+     * erasing, nothing is erased or pasted. Steps stop if focus leaves the window.
      */
-    async _insert(target, saved, {text, cursorBack, switchTo}, erase, stop = () => false) {
-        if (text === '')
+    async _insert(target, saved, {text, html, steps, cursorBack, switchTo}, erase, stop = () => false) {
+        steps = (steps ?? [{text, html}]).filter(s => s.text !== '');
+        if (steps.length === 0)
             return;
-        setClipboardText(text);
+        const first = steps[0];
+        if (first.text !== undefined)
+            await this._setClipboardStep(first);
         await this._waitForFocus(target);
         if (stop()) {
-            if (saved !== null)
+            if (saved !== null && first.text !== undefined)
                 setClipboardText(saved); // nothing was pasted, so it can go back at once
+            stopRichClipboard();
             return;
         }
         // Erase at once: a key the user types meanwhile would be erased instead of the keyword.
         for (let i = 0; i < erase; i++)
             this._chord(['BackSpace']);
-        await sleep(this._settings.get_int('paste-delay-ms'));
-        const wmClass = global.display.focus_window?.get_wm_class() ?? null;
-        this._chord(pasteChord(wmClass, this._settings.get_strv('terminal-wm-classes')));
+        const window = global.display.focus_window;
+        const restoreMs = this._settings.get_int('restore-delay-ms');
+        const cursorMs = this._settings.get_int('cursor-delay-ms');
+        let lastPaste = null; // when the last paste chord went, in µs
+        for (const [i, step] of steps.entries()) {
+            if (i > 0 && global.display.focus_window !== window) {
+                console.warn('texpander: focus moved while a snippet was being inserted; the rest was left out');
+                break;
+            }
+            if (step.text !== undefined) {
+                // The app reads the clipboard after the key event: the text before must be read
+                // before the clipboard changes.
+                if (lastPaste !== null) {
+                    await sleepSince(lastPaste, restoreMs);
+                    await this._setClipboardStep(step);
+                } else if (i > 0) {
+                    await this._setClipboardStep(step);
+                }
+                await sleep(this._settings.get_int('paste-delay-ms'));
+                const wmClass = global.display.focus_window?.get_wm_class() ?? null;
+                this._chord(pasteChord(wmClass, this._settings.get_strv('terminal-wm-classes')));
+                lastPaste = GLib.get_monotonic_time();
+            } else if (step.keys) {
+                // Apps paste asynchronously: a key sent at once can land before the text.
+                if (lastPaste !== null)
+                    await sleepSince(lastPaste, cursorMs);
+                for (let n = 0; n < step.times; n++)
+                    this._chord(step.keys);
+            } else {
+                await sleep(step.delay);
+            }
+        }
         if (cursorBack > 0 || switchTo) {
-            // Apps paste asynchronously (they fetch the clipboard after the key event), so
             // Left presses sent at once can land before the text and put the cursor early.
             // Switching the input source is held back the same way, so the paste is not
             // still on its way through the input method when the engine changes.
-            await sleep(this._settings.get_int('cursor-delay-ms'));
-            for (let i = 0; i < cursorBack; i++)
-                this._chord(['Left']);
+            if (lastPaste !== null)
+                await sleepSince(lastPaste, cursorMs);
+            if (global.display.focus_window === window) {
+                for (let i = 0; i < cursorBack; i++)
+                    this._chord(['Left']);
+            }
         }
         if (switchTo)
             this._switchSource(switchTo);
 
         // The app reads the clipboard after the key event; restoring too soon would paste the
         // old text. Only text is restored: an image on the clipboard is lost (see README).
-        await sleep(this._settings.get_int('restore-delay-ms'));
+        if (lastPaste === null)
+            return; // only keys were pressed: the clipboard was never changed
+        await sleepSince(lastPaste, restoreMs);
         if (saved !== null)
             setClipboardText(saved);
+        stopRichClipboard();
+    }
+
+    /** Put a text step on the clipboard: as HTML and plain text for rich text, else as text. */
+    async _setClipboardStep({text, html}) {
+        if (html === null || !await setRichClipboard(this._settings.get_string('texpander-path'), text, html))
+            setClipboardText(text);
     }
 
     /** How typed keywords may expand in the focused window now: 'en', 'vi' or null. */
@@ -379,6 +451,7 @@ export default class TexpanderExtension extends Extension {
             if (stderr.length > WATCH_STDERR_LINES)
                 stderr.shift();
         });
+        this._sendEmoji();
         proc.wait_async(null, (p, res) => {
             try {
                 p.wait_finish(res);
@@ -428,7 +501,7 @@ export default class TexpanderExtension extends Extension {
         next();
     }
 
-    /** Tell the watcher one word: "on", "vi", "off" or "reset". */
+    /** Tell the watcher one word: "on", "vi", "off", "reset", "emoji" or "noemoji". */
     _tellWatch(word) {
         if (!this._watch)
             return;
@@ -437,6 +510,11 @@ export default class TexpanderExtension extends Extension {
         } catch (e) {
             console.warn(`texpander: could not reach auto-expand: ${e.message}`);
         }
+    }
+
+    /** Tell the watcher whether to report emoji shortcodes (TEX-25). */
+    _sendEmoji() {
+        this._tellWatch(this._settings.get_boolean('emoji-shortcodes') ? 'emoji' : 'noemoji');
     }
 
     /** Send "on", "vi" or "off" when how the focused window may expand has changed. */

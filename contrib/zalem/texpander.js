@@ -2,8 +2,8 @@
 //
 // Copy this file to gnome-zalem's modules/texpander.js, add it to MODULES in Zalem's extension.js
 // and add the matching entry to the Rust FACTORIES list, as for modules/meowphone.js. Written
-// against the slice shape in PLAN.md (static meta + activate()); check it against meowphone.js
-// when you copy it, since that file is in another repository.
+// against Zalem's slice shape (static meta + activate()); check it against meowphone.js when you
+// copy it, since that file is in another repository.
 //
 // The slice only asks the texpander GNOME Shell extension to open the picker, over D-Bus. The
 // extension does the rest (focus, paste, clipboard restore), so a pick from the wheel behaves

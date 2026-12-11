@@ -26,6 +26,10 @@ pub struct Snippet {
     /// Whether a typed keyword must match case (TEX-19); `None` uses `Store::defaults`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub case_sensitive: Option<bool>,
+    /// The content is HTML (TEX-24): it is inserted as rich text, with a plain text copy for apps
+    /// that only take plain text.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub html: bool,
     /// Ranks the picker: most used first.
     pub uses: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -48,6 +52,7 @@ impl Default for Snippet {
             switch_to: None,
             matching: None,
             case_sensitive: None,
+            html: false,
             uses: 0,
             created: None,
             modified: None,
@@ -181,14 +186,11 @@ impl Store {
         }
     }
 
-    /// Write to a temp file then rename, so a crash never leaves a half-written store.
+    /// Write to a temp file then rename, so a crash never leaves a half-written store. The file as
+    /// it was is backed up first when a backup is due (TEX-26).
     pub fn save_to(&self, path: &Path) -> io::Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(io::Error::other)?)?;
-        fs::rename(tmp, path)
+        crate::backup::before_save(path);
+        crate::backup::write_store(self, path)
     }
 
     pub fn find(&self, keyword: &str) -> Option<usize> {

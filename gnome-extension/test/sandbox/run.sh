@@ -7,7 +7,9 @@
 # Needs gnome-shell (45+), python3-gi with GTK 4, and a Vulkan driver for the picker
 # (mesa-vulkan-drivers gives the lavapipe software one). With Xvfb installed, GNOME Shell runs
 # nested in a private Xvfb display; without it, headless (--headless). On some machines a
-# headless shell maps no windows at all, so Xvfb is the safer choice. Screenshots go to $OUT
+# headless shell maps no windows at all, so Xvfb is the safer choice. With Xwayland installed the
+# shell gets X11 too, which rich text snippets need (TEX-24); without it, that check is skipped.
+# Screenshots go to $OUT
 # (default /tmp/texpander-sandbox). Exits non-zero on the first failed check.
 set -euo pipefail
 
@@ -69,6 +71,10 @@ texpander add ";sig" 'Best regards,' >/dev/null
 texpander add --match loose "omw" 'on my way' >/dev/null
 texpander add --case insensitive ";Addr" '12 Main St' >/dev/null
 texpander add ";dd" 'Đà Nẵng' >/dev/null
+texpander add --html ";rich" '<b>Bold</b> &amp; <i>#{clipboard}</i>' >/dev/null
+texpander add ";keys" 'abc#{key:Left}#{shortcut:Shift+Left}Z#{delay:200}!' >/dev/null
+texpander add ";env" '#{upper:envVar:TEXPANDER_SANDBOX_VAR}' >/dev/null
+export TEXPANDER_SANDBOX_VAR=sandbox # the picker inherits gnome-shell's environment
 TODAY=$(date +%F)
 # The GTK target needs a Python whose version matches the installed python3-gi.
 PY=
@@ -76,7 +82,7 @@ for p in python3 python3.13 python3.12 python3.11; do
     if command -v "$p" >/dev/null && "$p" -c 'import gi' 2>/dev/null; then PY=$p; break; fi
 done
 [[ -n "$PY" ]] || { echo "FAIL: no python3 with gi (python3-gi) found" >&2; exit 1; }
-command -v ibus-daemon >/dev/null || { echo "FAIL: ibus-daemon not found (the ibus package)" >&2; exit 1; }
+IBUS_DAEMON=$(command -v ibus-daemon) || { echo "FAIL: ibus-daemon not found (the ibus package)" >&2; exit 1; }
 # gnome-shell starts ibus-daemon itself, which reads its engines from IBUS_COMPONENT_PATH: ibus's
 # own (the xkb:us::eng engine GNOME Shell uses for xkb sources) and bamboo.py.
 mkdir -p "$SANDBOX/ibus"
@@ -95,20 +101,27 @@ trap cleanup EXIT
 # gnome-shell leaves starting ibus-daemon to systemd when ibus ships a user unit, and there is
 # no systemd user session here, so start it on a fixed address that the shell and engines share.
 export IBUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/ibus
-ibus-daemon --panel disable --address "$IBUS_ADDRESS" >"$OUT/ibus.log" 2>&1 &
+"$IBUS_DAEMON" --panel disable --address "$IBUS_ADDRESS" >"$OUT/ibus.log" 2>&1 &
 PIDS+=($!)
+# When Xwayland starts, gnome-shell runs "ibus-daemon -r --xim" to replace that daemon with one on
+# a default address the shell then can't reach, and every IBus source drops out. A no-op
+# ibus-daemon ahead on gnome-shell's PATH keeps ours (the targets are Wayland clients, no XIM).
+printf '#!/bin/sh\nexit 0\n' >"$SANDBOX/bin/ibus-daemon"
+chmod +x "$SANDBOX/bin/ibus-daemon"
 
+X11=--no-x11
+command -v Xwayland >/dev/null && X11=
 if command -v Xvfb >/dev/null; then
     exec {DFD}<> <(:)
     Xvfb -displayfd "$DFD" -screen 0 1280x800x24 -nolisten tcp >"$OUT/xvfb.log" 2>&1 &
     PIDS+=($!)
     read -r -t 10 XDISPLAY <&"$DFD" || { echo "FAIL: Xvfb did not start: $(cat "$OUT/xvfb.log")" >&2; exit 1; }
     exec {DFD}<&-
-    DISPLAY=:$XDISPLAY gnome-shell --nested --wayland --no-x11 --wayland-display texpander-test \
+    DISPLAY=:$XDISPLAY gnome-shell --nested --wayland $X11 --wayland-display texpander-test \
         >"$OUT/gnome-shell.log" 2>&1 &
     SHELL_KIND=nested
 else
-    gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x800 --wayland-display texpander-test \
+    gnome-shell --headless --wayland $X11 --virtual-monitor 1280x800 --wayland-display texpander-test \
         >"$OUT/gnome-shell.log" 2>&1 &
     SHELL_KIND=headless
 fi
@@ -251,6 +264,48 @@ sb Keys "['Return']"
 wait_for 5 grep -q "Today $TODAY!" "$SANDBOX/target4.json" || fail "slice pick not pasted"
 ok "Zalem slice activate() opens the picker and the pick is pasted"
 
+sleep 1
+
+# Rich text (TEX-24): the clipboard offers HTML and plain text; a GTK entry pastes the text.
+S9=$SANDBOX/target9.json
+start_target org.texpander.Rich "$S9"
+sb SetClipboard "OLD"
+pick_one() { # pick_one <search>: open the picker, type, press Return
+    pick
+    wait_for 20 focus_is texpander || fail "picker did not open for $1"
+    sleep 0.5
+    sb Type "$1"
+    sleep 0.3
+    sb Keys "['Return']"
+}
+pick_one ";rich"
+wait_for 5 grep -q "Bold & OLD" "$S9" || fail "rich snippet's plain text not pasted: $(cat "$S9")"
+rich_offered() { python3 -c '
+import json, sys
+p = json.load(open(sys.argv[1]))["pastes"][-1]
+sys.exit(not ("text/html" in p["types"] and "text/plain;charset=utf-8" in p["types"] and "<b>Bold</b> &amp; <i>OLD</i>" in p.get("html", "")))' "$S9"; }
+if [[ -z "$X11" ]]; then
+    wait_for 3 rich_offered || fail "clipboard did not offer the HTML: $(cat "$S9")"
+    ok "rich text: the paste offered text/html ('<b>Bold</b> &amp; <i>OLD</i>') and plain 'Bold & OLD'"
+else
+    ok "rich text: no Xwayland here, so plain 'Bold & OLD' was pasted (the HTML check is skipped)"
+fi
+wait_for 3 clip_is OLD || fail "clipboard not restored after the rich text snippet"
+
+# Keys, shortcuts and waits (TEX-23): paste 'abc', Left, Shift+Left selects 'b', paste 'Z' over
+# it, wait 200 ms, paste '!'.
+S10=$SANDBOX/target10.json
+start_target org.texpander.Keys "$S10"
+pick_one ";keys"
+text_is() { [[ "$(field "$1" text)" == "$2" ]]; }
+wait_for 8 text_is "$S10" "aZ!c" || fail "keys snippet gave '$(field "$S10" text)', not 'aZ!c': $(cat "$S10")"
+grep -q '"shift+Left"' "$S10" || fail "no Shift+Left seen by the app: $(cat "$S10")"
+ok "#{key:Left} #{shortcut:Shift+Left} #{delay:200} between pastes gave 'aZ!c'"
+wait_for 3 clip_is OLD || fail "clipboard not restored after the keys snippet"
+pick_one ";env"
+wait_for 5 text_is "$S10" "aZ!SANDBOXc" || fail "#{upper:envVar:...} gave '$(field "$S10" text)'"
+ok "#{upper:envVar:TEXPANDER_SANDBOX_VAR} gave 'SANDBOX'"
+wait_for 3 clip_is OLD || fail "clipboard not restored after ;env"
 sleep 1
 
 # The active input source goes to $XDG_RUNTIME_DIR/texpander/input-source for the picker (TEX-14).
@@ -428,6 +483,25 @@ wait_for 5 ends "$S6" ";sig Best regards, " || fail "not expanded once the windo
 wait_for 3 clip_is OLD
 ok "excluded wm_class: no expansion; removed from the list: expands again"
 
+# Emoji shortcodes (TEX-25): off by default, then ':smile:' becomes the emoji.
+typed " :smile:"
+still "$S6" " :smile:" || fail "':smile:' expanded with emoji-shortcodes off: $(cat "$S6")"
+tset emoji-shortcodes true
+sleep 0.5
+typed " :smile:"
+wait_for 5 ends "$S6" " 😄" || fail "':smile:' not replaced by its emoji: $(cat "$S6")"
+wait_for 3 clip_is OLD
+typed " :nosuchname:"
+still "$S6" " :nosuchname:" || fail "an unknown shortcode changed: $(cat "$S6")"
+tset emoji-excluded-wm-classes "['org.texpander.Typed']"
+sleep 0.5
+typed " :smile:"
+still "$S6" " :smile:" || fail "':smile:' expanded in a window excluded from emoji: $(cat "$S6")"
+tset emoji-excluded-wm-classes "['Slack']"
+tset emoji-shortcodes false
+sleep 0.5
+ok "emoji: off by default; on, ':smile:' became 😄; unknown names and excluded windows left alone"
+
 # Paused while Vietnamese input (Bamboo; the vn layout here) is active (TEX-21).
 sb SetInputSource "'vn'"
 wait_for 3 source_is vi || fail "switch to vn not written"
@@ -539,5 +613,39 @@ wait_for 10 not_watching || fail "texpander watch still runs after auto-expand w
 sb Type " ;sig "
 still "$S8" " ;sig " || fail "expanded after auto-expand was switched off"
 ok "switching auto-expand off stops texpander watch"
+
+# ---- CLI: #{shell:}, backups, export and restore, stats, espanso import (TEX-23, 26, 27, 28) ----
+texpander add ";sh" 'X#{shell:echo hi}Y' >/dev/null
+[[ "$(texpander expand ';sh' </dev/null 2>/dev/null)" == 'X#{shell:echo hi}Y' ]] \
+    || fail "#{shell:} ran or vanished while the shell setting was off: $(texpander expand ';sh' </dev/null 2>&1)"
+texpander settings shell on >/dev/null
+[[ "$(texpander expand ';sh' </dev/null)" == 'XhiY' ]] || fail "#{shell:echo hi} did not run once switched on"
+texpander settings shell off >/dev/null
+ok "#{shell:} is off by default and left as written; 'settings shell on' runs it"
+
+texpander backup >/dev/null
+[[ "$(texpander backups | wc -l)" -ge 1 ]] || fail "no backup listed after 'texpander backup'"
+texpander export "$SANDBOX/export.json" >/dev/null
+texpander rm ";sig"
+texpander restore "$SANDBOX/export.json" >/dev/null
+[[ "$(texpander expand ';sig' </dev/null)" == "Best regards," ]] || fail ";sig not back after restore"
+ok "backup, export, remove ;sig, restore: ;sig is back"
+
+sorted_by_uses() { texpander stats --sort uses | awk 'NR > 1 { if (NR > 2 && $1 > prev) exit 1; prev = $1 }'; }
+sorted_by_uses || fail "stats not sorted by uses: $(texpander stats)"
+[[ "$(texpander stats | awk 'NR == 2 { print $1 }')" -gt 0 ]] || fail "no use counted: $(texpander stats)"
+ok "stats: uses counted and sorted ($(texpander stats | awk 'NR == 2 { print $NF " " $1 }') at the top)"
+
+mkdir -p "$SANDBOX/espanso/match"
+cat >"$SANDBOX/espanso/match/base.yml" <<'YML'
+matches:
+  - trigger: ":esp"
+    replace: "from espanso $|$!"
+  - regex: 'x(\d+)'
+    replace: "skipped"
+YML
+texpander import espanso "$SANDBOX/espanso" | grep -q "added 1 snippets" || fail "espanso import did not add one snippet"
+[[ "$(texpander expand ':esp' </dev/null)" == "from espanso !" ]] || fail "imported :esp expands to '$(texpander expand ':esp' </dev/null)'"
+ok "espanso import: ':esp' added in group base, \$|\$ became #{cursor}, the regex match skipped"
 
 echo "all sandbox checks passed; screenshots in $OUT"
