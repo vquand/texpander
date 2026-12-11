@@ -5,9 +5,11 @@
 //! level array or under `"combos"`; keyword is `keyword` or the older `comboText`; content is
 //! `snippet` or the older `substitutionText`; a combo's `group` is a group uuid. Dates may be
 //! RFC 3339 or a local `yyyy-MM-ddTHH:mm:ss[.zzz]`; unreadable dates are left empty.
-//! Matching mode and case sensitivity are dropped until phase 3 (TEX-19) needs them.
+//! A combo's matching mode and case sensitivity (TEX-19) are kept when they are set: Beeftext
+//! numbers them 0 default, 1 strict or case-sensitive, 2 loose or case-insensitive (`matchingMode`,
+//! `caseSensitivity`); older files have `useLooseMatching`. "Default" keeps texpander's default.
 
-use crate::store::{Group, Snippet, Store};
+use crate::store::{Group, Matching, Snippet, Store};
 use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -72,6 +74,8 @@ pub fn import(json: &str, store: &mut Store) -> Result<Report, String> {
             group,
             enabled: c.get("enabled").and_then(Value::as_bool).unwrap_or(true),
             switch_to: None, // Beeftext has no input sources
+            matching: matching_of(c),
+            case_sensitive: case_of(c),
             uses: 0,
             created: date_of(c, &["creationDateTime", "created"]),
             modified: date_of(c, &["modificationDateTime", "lastModified", "modified"]),
@@ -81,6 +85,32 @@ pub fn import(json: &str, store: &mut Store) -> Result<Report, String> {
         report.added += 1;
     }
     Ok(report)
+}
+
+fn matching_of(c: &Value) -> Option<Matching> {
+    match c.get("matchingMode") {
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(1) => Some(Matching::Strict),
+            Some(2) => Some(Matching::Loose),
+            _ => None,
+        },
+        Some(Value::String(s)) => Matching::parse(&s.to_lowercase()),
+        _ => c
+            .get("useLooseMatching")
+            .and_then(Value::as_bool)
+            .map(|loose| if loose { Matching::Loose } else { Matching::Strict }),
+    }
+}
+
+fn case_of(c: &Value) -> Option<bool> {
+    match c.get("caseSensitivity") {
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(1) => Some(true),
+            Some(2) => Some(false),
+            _ => None,
+        },
+        _ => c.get("caseSensitive").and_then(Value::as_bool),
+    }
 }
 
 fn str_of(v: &Value, keys: &[&str]) -> Option<String> {
@@ -108,8 +138,9 @@ mod tests {
       "combos": [
         {"uuid": "{c1}", "name": "Signature", "keyword": ";sig", "snippet": "Best,\nDo", "group": "{g1}",
          "creationDateTime": "2024-05-01T09:30:00.000", "lastUseDateTime": "2025-01-02T03:04:05Z",
-         "matchingMode": 1, "enabled": true},
-        {"comboText": ";old", "substitutionText": "legacy", "group": "{g2}", "enabled": false},
+         "matchingMode": 1, "caseSensitivity": 2, "enabled": true},
+        {"comboText": ";old", "substitutionText": "legacy", "group": "{g2}", "enabled": false,
+         "useLooseMatching": true},
         {"keyword": ";dup", "snippet": "theirs"},
         {"keyword": "", "snippet": "no keyword"},
         {"keyword": ";bad", "snippet": "x", "creationDateTime": "yesterday"}
@@ -128,12 +159,15 @@ mod tests {
         assert!(sig.created.is_some());
         assert_eq!(sig.last_used, Some("2025-01-02T03:04:05Z".parse().unwrap()));
         assert!(!store.is_active(sig)); // group Work is disabled in Beeftext
+        assert_eq!((sig.matching, sig.case_sensitive), (Some(Matching::Strict), Some(false)));
 
         let old = &store.snippets[store.find(";old").unwrap()];
         assert_eq!((old.content.as_str(), old.group.as_str(), old.enabled), ("legacy", "Default", false));
+        assert_eq!((old.matching, old.case_sensitive), (Some(Matching::Loose), None));
         assert_eq!(store.snippets[store.find(";dup").unwrap()].content, "mine");
         let bad = &store.snippets[store.find(";bad").unwrap()];
         assert!(bad.created.is_some()); // unreadable date: the store stamps the import time
+        assert_eq!((bad.matching, bad.case_sensitive), (None, None)); // Beeftext's "default"
     }
 
     #[test]

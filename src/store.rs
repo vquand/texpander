@@ -20,6 +20,12 @@ pub struct Snippet {
     /// current one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub switch_to: Option<Lang>,
+    /// When a typed keyword expands (TEX-19); `None` uses `Store::defaults`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matching: Option<Matching>,
+    /// Whether a typed keyword must match case (TEX-19); `None` uses `Store::defaults`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub case_sensitive: Option<bool>,
     /// Ranks the picker: most used first.
     pub uses: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40,6 +46,8 @@ impl Default for Snippet {
             group: String::new(),
             enabled: true,
             switch_to: None,
+            matching: None,
+            case_sensitive: None,
             uses: 0,
             created: None,
             modified: None,
@@ -74,6 +82,54 @@ impl Lang {
     }
 }
 
+/// When a typed keyword expands (TEX-19).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Matching {
+    /// As a whole word, once a space or punctuation mark follows it; the mark is kept.
+    #[default]
+    Strict,
+    /// As soon as its last character is typed, even inside a word.
+    Loose,
+}
+
+impl Matching {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Matching::Strict => "strict",
+            Matching::Loose => "loose",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Matching> {
+        match s {
+            "strict" => Some(Matching::Strict),
+            "loose" => Some(Matching::Loose),
+            _ => None,
+        }
+    }
+}
+
+/// What a snippet with no `matching` or `case_sensitive` of its own uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Defaults {
+    pub matching: Matching,
+    pub case_sensitive: bool,
+}
+
+impl Default for Defaults {
+    fn default() -> Self {
+        Self { matching: Matching::Strict, case_sensitive: true }
+    }
+}
+
+impl Defaults {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Group {
@@ -91,6 +147,8 @@ impl Default for Group {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Store {
+    #[serde(skip_serializing_if = "Defaults::is_default")]
+    pub defaults: Defaults,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<Group>,
     pub snippets: Vec<Snippet>,
@@ -144,6 +202,16 @@ impl Store {
     /// Whether a snippet can be picked or expanded: it and its group are both enabled.
     pub fn is_active(&self, s: &Snippet) -> bool {
         s.enabled && self.group(&s.group).is_none_or(|g| g.enabled)
+    }
+
+    /// How snippet `s` expands when typed: its own setting, else the store default.
+    pub fn matching_of(&self, s: &Snippet) -> Matching {
+        s.matching.unwrap_or(self.defaults.matching)
+    }
+
+    /// Whether snippet `s`'s keyword must be typed in the same case.
+    pub fn case_sensitive_of(&self, s: &Snippet) -> bool {
+        s.case_sensitive.unwrap_or(self.defaults.case_sensitive)
     }
 
     /// Add a new snippet, stamping its times. Keywords are unique; an empty one is refused.
@@ -251,6 +319,27 @@ mod tests {
         assert!(serde_json::from_str::<Store>(r#"{"snippets":[{"keyword":";a","switch_to":"fr"}]}"#).is_err());
         assert_eq!(Lang::parse("en").map(Lang::as_str), Some("en"));
         assert_eq!(Lang::parse("EN"), None);
+    }
+
+    #[test]
+    fn matching_and_case_fall_back_to_the_defaults() {
+        let mut st: Store = serde_json::from_str(
+            r#"{"snippets":[{"keyword":";a"},{"keyword":";b","matching":"loose","case_sensitive":false}]}"#,
+        )
+        .unwrap();
+        let (a, b) = (st.snippets[0].clone(), st.snippets[1].clone());
+        assert_eq!((st.matching_of(&a), st.case_sensitive_of(&a)), (Matching::Strict, true));
+        assert_eq!((st.matching_of(&b), st.case_sensitive_of(&b)), (Matching::Loose, false));
+        let json = serde_json::to_string(&st).unwrap();
+        assert!(!json.contains("defaults"), "default defaults are left out: {json}");
+        assert_eq!(json.matches("matching").count(), 1, "{json}");
+
+        st.defaults = Defaults { matching: Matching::Loose, case_sensitive: false };
+        assert_eq!((st.matching_of(&a), st.case_sensitive_of(&a)), (Matching::Loose, false));
+        let back: Store = serde_json::from_str(&serde_json::to_string(&st).unwrap()).unwrap();
+        assert_eq!(back.defaults, st.defaults);
+        assert!(serde_json::from_str::<Store>(r#"{"snippets":[{"keyword":";a","matching":"fuzzy"}]}"#).is_err());
+        assert_eq!(Matching::parse("loose").map(Matching::as_str), Some("loose"));
     }
 
     #[test]

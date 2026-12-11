@@ -56,11 +56,20 @@ struct Picker {
     prompting: Option<Prompting>,
     /// The active input source's label, "en" or "vi" for the two that matter (TEX-14).
     source: Option<String>,
+    /// The clipboard as the caller handed it over, for `#{clipboard}`.
+    clipboard: Option<String>,
     _watch_source: Task<()>,
 }
 
+/// A typed keyword whose snippet has `#{input:…}` prompts (TEX-17): the picker opens on its
+/// prompts instead of the search box.
+pub struct Prompt {
+    pub snippet: usize,
+    pub clipboard: String,
+}
+
 impl Picker {
-    fn new(store: Store, output: Output, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(store: Store, output: Output, prompt: Option<Prompt>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search snippets…"));
         cx.subscribe_in(&query, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => {
@@ -96,9 +105,14 @@ impl Picker {
             selected: 0,
             prompting: None,
             source: input_source::read(),
+            clipboard: None,
             _watch_source: watch,
         };
         this.refresh(cx);
+        if let Some(p) = prompt {
+            this.clipboard = Some(p.clipboard);
+            this.ask(p.snippet, window, cx);
+        }
         this
     }
 
@@ -107,12 +121,18 @@ impl Picker {
         self.selected = 0;
     }
 
-    /// Pick the selected snippet: ask its `#{input:…}` prompts first, if it has any.
+    /// Pick the selected snippet.
     fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.prompting.is_some() {
             return;
         }
-        let Some(&i) = self.hits.get(self.selected) else { return };
+        if let Some(&i) = self.hits.get(self.selected) {
+            self.ask(i, window, cx);
+        }
+    }
+
+    /// Ask snippet `i`'s `#{input:…}` prompts, if it has any, then finish.
+    fn ask(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let prompts = vars::prompts(&self.store.snippets[i].content, &self.store);
         if prompts.is_empty() {
             self.finish(i, HashMap::new(), cx);
@@ -150,21 +170,13 @@ impl Picker {
     /// Expand snippet `i`, count the use, print it and exit 0.
     fn finish(&mut self, i: usize, answers: HashMap<String, String>, cx: &mut Context<Self>) -> ! {
         // The shell side hands over the clipboard it saved; reading it ourselves is the fallback.
-        let clipboard = std::env::var("TEXPANDER_CLIPBOARD")
-            .ok()
+        let clipboard = self
+            .clipboard
+            .take()
+            .or_else(|| std::env::var("TEXPANDER_CLIPBOARD").ok())
             .or_else(|| cx.read_from_clipboard().and_then(|c| c.text()))
             .unwrap_or_default();
-        let now = jiff::ZonedDateTime::now();
-        let e = vars::expand(
-            &self.store.snippets[i].content,
-            &vars::Context { store: &self.store, now, clipboard, answers: &answers },
-        );
-        if let Err(e) = Store::record_use_in(&store::path(), &self.store.snippets[i].keyword) {
-            eprintln!("texpander: could not save use count: {e}"); // the pick still goes through
-        }
-        let mut out = std::io::stdout();
-        let printed = render(&e, self.store.snippets[i].switch_to, self.output);
-        let _ = out.write_all(printed.as_bytes()).and_then(|_| out.flush());
+        deliver(&self.store, i, &answers, clipboard, self.output);
         exit(0);
     }
 
@@ -174,6 +186,18 @@ impl Picker {
             cx.notify();
         }
     }
+}
+
+/// Expand snippet `i` of `store`, count the use and print it as `output` says.
+pub fn deliver(store: &Store, i: usize, answers: &HashMap<String, String>, clipboard: String, output: Output) {
+    let now = jiff::ZonedDateTime::now();
+    let e = vars::expand(&store.snippets[i].content, &vars::Context { store, now, clipboard, answers });
+    if let Err(e) = Store::record_use_in(&store::path(), &store.snippets[i].keyword) {
+        eprintln!("texpander: could not save use count: {e}"); // the insert still goes through
+    }
+    let mut out = std::io::stdout();
+    let printed = render(&e, store.snippets[i].switch_to, output);
+    let _ = out.write_all(printed.as_bytes()).and_then(|_| out.flush());
 }
 
 fn render(e: &Expansion, switch_to: Option<Lang>, output: Output) -> String {
@@ -283,7 +307,8 @@ impl Render for Picker {
     }
 }
 
-pub fn run(output: Output) -> ExitCode {
+/// Open the picker: on the search box, or on a snippet's prompts.
+pub fn run(output: Output, prompt: Option<Prompt>) -> ExitCode {
     let store = match Store::load() {
         Ok(s) => s,
         Err(e) => {
@@ -318,7 +343,7 @@ pub fn run(output: Output) -> ExitCode {
                     }
                 })
                 .detach();
-                Picker::new(store, output, window, cx)
+                Picker::new(store, output, prompt, window, cx)
             });
             cx.new(|cx| Root::new(picker, window, cx))
         })

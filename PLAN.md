@@ -33,11 +33,11 @@ Pasting (Ctrl+V) never triggers it.
 
 ## Phase 3: Auto-expand on typed keywords (English input only)
 
-- [ ] **Typed-keyword capture (evdev)** (TEX-17). Read physical keys from /dev/input. Opt-in, needs input group or udev rule. Trigger 1 of 2.
-- [ ] **Ignore pasted / synthetic input** (TEX-18). Pasted text never expands. Skip texpander's own virtual device. Reset keyword buffer on Ctrl+V, click, focus change, arrows, Enter.
-- [ ] **Strict / loose matching + case sensitivity** (TEX-19). Strict: expand after delimiter. Loose: expand immediately. Per combo or default. Case-sensitive flag per combo.
-- [ ] **Per-app exclusion list** (TEX-20). By wm_class from the shell extension.
-- [ ] **Pause auto-expand while Bamboo active** (TEX-21). Phase 3 works on en only.
+- [ ] **Typed-keyword capture (evdev)** (TEX-17). Read physical keys from /dev/input. Opt-in, needs input group or udev rule. Trigger 1 of 2. *Status: built: `texpander watch` (`src/watch.rs`, `src/evdev.rs`), started by the extension when its `auto-expand` setting is on (off by default); typed keys stay in memory, at most 64 characters, never logged. US layout only. Passes the sandbox test, which feeds evdev events through a FIFO (`--device`) because the container has no /dev/input or uinput; not yet tried with a real keyboard.*
+- [ ] **Ignore pasted / synthetic input** (TEX-18). Pasted text never expands. Skip texpander's own virtual device. Reset keyword buffer on Ctrl+V, click, focus change, arrows, Enter. *Status: built: virtual input devices (uinput, bus 0006) are never read, and texpander's own keys go through the shell's virtual keyboard, which is not an input device; Ctrl/Alt/Super chords, Shift+Insert, clicks and taps, focus moves, arrows, Enter, Tab and Esc reset. Unit tests plus the sandbox; not yet tried on a real desktop.*
+- [x] **Strict / loose matching + case sensitivity** (TEX-19). Strict: expand after delimiter. Loose: expand immediately. Per combo or default. Case-sensitive flag per combo. *Status: done: `src/typed.rs`; per snippet in the manager or `add --match/--case`, defaults with `texpander defaults` (strict, case-sensitive); kept from Beeftext imports.*
+- [ ] **Per-app exclusion list** (TEX-20). By wm_class from the shell extension. *Status: built: gsettings `auto-expand-excluded-wm-classes`, default KeePassXC, 1Password, Bitwarden. Passes the sandbox test; not yet tried on a real desktop.*
+- [ ] **Pause auto-expand while Bamboo active** (TEX-21). Phase 3 works on en only. *Status: built: auto-expand runs only while the input source is English, and never in shell dialogs, the lock screen or the overview. Passes the sandbox test with the `vn` xkb layout standing in for Bamboo; not yet tried with real ibus-bamboo.*
 
 ## Phase 4: Auto-expand while Bamboo is active
 

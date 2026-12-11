@@ -28,7 +28,17 @@ export HOME=$SANDBOX/home XDG_RUNTIME_DIR=$SANDBOX/run
 export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share XDG_CACHE_HOME=$HOME/.cache
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME/gnome-shell/extensions" "$SANDBOX/bin"
 chmod 700 "$XDG_RUNTIME_DIR"
-ln -s "$BIN" "$SANDBOX/bin/texpander"
+# No /dev/input here, so `texpander watch` reads a FIFO that feed.py writes key events to, the way
+# a keyboard's event device would. The test types each key twice: into the app through the
+# shell's virtual keyboard, and as evdev events into the FIFO.
+KBD=$SANDBOX/kbd
+mkfifo "$KBD"
+cat >"$SANDBOX/bin/texpander" <<WRAP
+#!/bin/sh
+if [ "\$1" = watch ]; then shift; exec "$BIN" watch --device "$KBD" "\$@"; fi
+exec "$BIN" "\$@"
+WRAP
+chmod +x "$SANDBOX/bin/texpander"
 export PATH=$SANDBOX/bin:$PATH
 unset DISPLAY WAYLAND_DISPLAY
 # dconf-service is started by the bus, so it must see the sandbox HOME, or settings land in the real one.
@@ -53,6 +63,9 @@ texpander add ";c" '[#{clipboard}]' >/dev/null
 texpander add ";hi" 'Hi #{input:Who}' Greeting >/dev/null
 texpander add --switch vi ";xc" 'Xin chào ' 'Lời chào' >/dev/null
 texpander add --switch en ";bye" ' Bye' >/dev/null
+texpander add ";sig" 'Best regards,' >/dev/null
+texpander add --match loose "omw" 'on my way' >/dev/null
+texpander add --case insensitive ";Addr" '12 Main St' >/dev/null
 TODAY=$(date +%F)
 # The GTK target needs a Python whose version matches the installed python3-gi.
 PY=
@@ -287,5 +300,146 @@ sleep 0.5
 input_is vn || fail "a snippet with no switch changed the input source to $(sbs InputSource)"
 ok "a snippet with no switch keeps the input source"
 wait_for 3 clip_is OLD || fail "clipboard not restored after ;d under vn"
+
+# ---- Typed keywords (TEX-17 to TEX-21) ----
+exec {FEED}<>"$KBD" # held open, so the watcher never sees the FIFO end between feeds
+tset() { gsettings --schemadir "$EXT/texpander@vquand.github.io/schemas" set org.gnome.shell.extensions.texpander "$@"; }
+feed() { python3 "$HERE/feed.py" "$@" >&"$FEED"; }
+typed() { sb Type "$1"; feed text "$1"; }
+pressed() { sb Keys "['$1']"; feed keys "$1"; }
+watching() { pgrep -f -- "watch --device $KBD" >/dev/null; }
+not_watching() { ! watching; }
+ends() { python3 -c 'import json,sys; sys.exit(not json.load(open(sys.argv[1]))["text"].endswith(sys.argv[2]))' "$1" "$2"; }
+count() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["text"].count(sys.argv[2]))' "$1" "$2"; }
+still() { sleep 1; ends "$1" "$2"; } # nothing expanded: the text still ends as typed
+
+sb SetInputSource "'us'"
+wait_for 3 source_is en || fail "could not go back to English"
+S6=$SANDBOX/target6.json
+start_target org.texpander.Typed "$S6"
+sb SetClipboard "OLD"
+
+watching && fail "texpander watch runs before auto-expand is switched on"
+# Typed into the window only: with no watcher reading it, the FIFO would keep the keys for the next
+# one, which a real keyboard device never does.
+sb Type ";sig "
+still "$S6" ";sig " || fail "';sig ' expanded with auto-expand off: $(cat "$S6")"
+ok "auto-expand is off by default: no watcher runs, ';sig ' stays as typed"
+
+tset auto-expand true
+wait_for 10 watching || fail "switching auto-expand on did not start texpander watch"
+sleep 0.5
+typed ";sig "
+wait_for 5 ends "$S6" ";sig Best regards, " || fail "strict ;sig + space not expanded: $(cat "$S6")"
+ok "strict: ';sig' then a space became 'Best regards, '"
+wait_for 3 clip_is OLD || fail "clipboard not restored after a typed keyword"
+ok "clipboard restored after the typed keyword"
+
+typed "x;sig "
+still "$S6" "x;sig " || fail "'x;sig ' expanded though not a whole word: $(cat "$S6")"
+typed ";SIG "
+still "$S6" ";SIG " || fail "';SIG ' expanded though ;sig is case-sensitive: $(cat "$S6")"
+typed ";ADDR."
+wait_for 5 ends "$S6" ";SIG 12 Main St." || fail "case-insensitive ;Addr not expanded with its '.': $(cat "$S6")"
+wait_for 3 clip_is OLD
+ok "strict needs a whole word; ;sig must match case, ;Addr matches any case and keeps the '.'"
+
+typed " xomw"
+wait_for 5 ends "$S6" " xon my way" || fail "loose omw not expanded at once: $(cat "$S6")"
+wait_for 3 clip_is OLD
+ok "loose: 'omw' expanded at once, inside a word"
+
+typed ";sx"
+pressed BackSpace
+typed "ig "
+wait_for 5 ends "$S6" "wayBest regards, " || fail "Backspace not followed: $(cat "$S6")"
+wait_for 3 clip_is OLD
+ok "Backspace fixes a typo: ';sx', Backspace, 'ig ' expanded"
+
+# Pasted text never expands (TEX-18), and a paste in the middle of a keyword breaks it.
+sb SetClipboard ";sig "
+pressed Control_L+v
+still "$S6" "regards, ;sig " || fail "pasted ';sig ' expanded: $(cat "$S6")"
+sb SetClipboard "i"
+typed ";s"
+pressed Control_L+v
+typed "g "
+still "$S6" ";sig ;sig " || fail "a keyword split by a paste expanded: $(cat "$S6")"
+sb SetClipboard "OLD"
+ok "pasted ';sig ' stays as pasted; ';s' + pasted 'i' + 'g ' does not expand"
+
+typed ";si"
+feed click
+typed "g "
+still "$S6" ";sig ;sig ;sig " || fail "expanded across a click: $(cat "$S6")"
+typed ";si"
+pressed Left
+pressed Right
+typed "g "
+still "$S6" ";sig ;sig ;sig ;sig " || fail "expanded across arrow keys: $(cat "$S6")"
+ok "a click or an arrow key in the middle of a keyword stops it expanding"
+
+# #{cursor} counts past the space put back, #{date} expands.
+typed " ;d "
+wait_for 5 ends "$S6" "Today $TODAY! " || fail ";d not expanded: $(cat "$S6")"
+wait_for 3 cursor_is "$S6" $(( $(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["text"]))' "$S6") - 2 )) \
+    || fail "cursor at $(field "$S6" cursor), not before '! '"
+wait_for 3 clip_is OLD
+ok "typed ';d ' gave 'Today $TODAY! ' with the cursor before '! '"
+
+# #{input:…} asks in the picker; the keyword is erased once answered.
+sb Keys "['End']"
+feed keys End
+typed " ;hi "
+wait_for 20 focus_is texpander || fail "typed ;hi did not open the picker for its prompt"
+sleep 0.5
+sb Screenshot "$OUT/typed-prompt.png"
+typed "Bo"
+pressed Return
+wait_for 5 ends "$S6" "Today $TODAY!  Hi Bo " || fail ";hi prompt answer not pasted: $(cat "$S6")"
+wait_for 3 clip_is OLD
+ok "typed ';hi ' opened the picker on its prompt, then 'Hi Bo ' replaced the keyword"
+
+# Excluded window classes never expand (TEX-20).
+tset auto-expand-excluded-wm-classes "['org.texpander.Typed']"
+sleep 0.5
+typed " ;sig "
+still "$S6" " ;sig " || fail "expanded in an excluded window: $(cat "$S6")"
+tset auto-expand-excluded-wm-classes "['org.keepassxc.KeePassXC']"
+sleep 0.5
+typed ";sig "
+wait_for 5 ends "$S6" ";sig Best regards, " || fail "not expanded once the window was no longer excluded: $(cat "$S6")"
+wait_for 3 clip_is OLD
+ok "excluded wm_class: no expansion; removed from the list: expands again"
+
+# Paused while Vietnamese input (Bamboo; the vn layout here) is active (TEX-21).
+sb SetInputSource "'vn'"
+wait_for 3 source_is vi || fail "switch to vn not written"
+N=$(count "$S6" "Best regards,")
+typed " ;sig "
+sleep 1
+[[ "$(count "$S6" "Best regards,")" == "$N" ]] || fail "expanded while the input source was Vietnamese: $(cat "$S6")"
+sb SetInputSource "'us'"
+wait_for 3 source_is en || fail "switch back to us not written"
+sleep 0.5
+typed " ;sig "
+wait_for 5 ends "$S6" " Best regards, " || fail "not expanded back on English input: $(cat "$S6")"
+wait_for 3 clip_is OLD
+ok "paused while the input source is Vietnamese, expands again on English"
+
+# Moving focus forgets what was typed.
+typed ";si"
+S7=$SANDBOX/target7.json
+start_target org.texpander.Typed2 "$S7"
+sleep 0.5
+typed "g "
+still "$S7" "g " || fail "a keyword begun in another window expanded: $(cat "$S7")"
+ok "focus change: ';si' in one window and 'g ' in another does not expand"
+
+tset auto-expand false
+wait_for 10 not_watching || fail "texpander watch still runs after auto-expand was switched off"
+sb Type " ;sig "
+still "$S7" " ;sig " || fail "expanded after auto-expand was switched off"
+ok "switching auto-expand off stops texpander watch"
 
 echo "all sandbox checks passed; screenshots in $OUT"
