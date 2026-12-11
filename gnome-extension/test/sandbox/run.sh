@@ -188,4 +188,17 @@ big_pasted() { python3 -c 'import json,sys; t=json.load(open(sys.argv[1]))["text
 wait_for 10 big_pasted || fail "200 KB clipboard not inserted by #{clipboard}: $(python3 -c 'import json,sys; t=json.load(open(sys.argv[1]))["text"]; print(len(t), repr(t[:5]), repr(t[-5:]))' "$S3")"
 ok "a 200 KB clipboard opens the picker and #{clipboard} inserts it (the GTK entry keeps the first 64 K)"
 
+sleep 1 # the pick ends once the 200 KB clipboard is back; a Pick before that is ignored
+
+# The Zalem wheel slice (TEX-9) opens the same picker over D-Bus.
+start_target org.texpander.Zalem "$SANDBOX/target4.json"
+sb ActivateModule "$REPO/contrib/zalem/texpander.js"
+wait_for 20 focus_is texpander || fail "the Zalem slice did not open the picker"
+sleep 0.5
+sb Type ";d"
+sleep 0.3
+sb Keys "['Return']"
+wait_for 5 grep -q "Today $TODAY!" "$SANDBOX/target4.json" || fail "slice pick not pasted"
+ok "Zalem slice activate() opens the picker and the pick is pasted"
+
 echo "all sandbox checks passed; screenshots in $OUT"

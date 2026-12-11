@@ -19,6 +19,7 @@ const IFACE = `<node>
     <method name="GetClipboard"><arg type="s" direction="out"/></method>
     <method name="Screenshot"><arg type="s" direction="in"/></method>
     <method name="HideOverview"/>
+    <method name="ActivateModule"><arg type="s" direction="in"/></method>
   </interface>
 </node>`;
 
@@ -90,6 +91,14 @@ export default class Sandbox {
                 invocation.return_dbus_error('io.github.vquand.TexpanderSandbox.Error', e.message);
             }
         });
+    }
+
+    /** Load a Zalem-style slice module from a file and call its activate(), as the wheel does. */
+    ActivateModuleAsync([path], invocation) {
+        import(`file://${path}`).then(m => {
+            new m.default().activate();
+            invocation.return_value(null);
+        }).catch(e => invocation.return_dbus_error('io.github.vquand.TexpanderSandbox.Error', e.message));
     }
 
     HideOverview() {

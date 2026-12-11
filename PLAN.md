@@ -10,20 +10,20 @@ Pasting (Ctrl+V) never triggers it.
 
 - [ ] **Zalem module or standalone app** (TEX-1). Option A: texpander as a Zalem module, reusing the Rust daemon, island UI and D-Bus emit/show bus. Option B: standalone app that only adds a wheel slice to Zalem. *Status: leaning: standalone app; Zalem gets a wheel slice that runs `texpander pick`.*
 - [ ] **Language / stack** (TEX-2). Rust (same as Zalem) or something else. Depends on the Zalem-vs-standalone decision. *Status: decided: Rust + GPUI (gpui-pre + gpui-component).*
-- [ ] **Picker global shortcut** (TEX-3). Own global key, or only the Zalem wheel slice and Zalem toggle.
-- [ ] **Clipboard-based insertion OK?** (TEX-4). Insertion = put snippet on clipboard, send Ctrl+V via Clutter virtual input, restore user's clipboard. Fallback: simulated typing (breaks under Bamboo, English only).
+- [ ] **Picker global shortcut** (TEX-3). Own global key, or only the Zalem wheel slice and Zalem toggle. *Status: assumed in PR #1: both. The extension owns `<Super>semicolon` (gsettings `pick-shortcut`) and a D-Bus `Pick` method the Zalem slice calls.*
+- [ ] **Clipboard-based insertion OK?** (TEX-4). Insertion = put snippet on clipboard, send Ctrl+V via Clutter virtual input, restore user's clipboard. Fallback: simulated typing (breaks under Bamboo, English only). *Status: assumed yes in PR #1. Only clipboard text is restored; an image on the clipboard is lost.*
 
 ## Phase 1: Spotlight picker (Bamboo-safe, insert by clipboard paste)
 
-- [ ] **Snippet store** (TEX-5). Fields: keyword, name, content, group, enabled, created/modified/last-used, use count. JSON file in ~/.config/texpander/. *Status: base in place: `src/store.rs`.*
-- [ ] **Spotlight-style snippet picker** (TEX-6). Centred popup, fuzzy search over keyword/name/content, Enter inserts, Esc cancels, most-used ranks first. Trigger 2 of 2 (other is typed keyword). *Status: base in place: `src/picker.rs`.*
-- [ ] **Insert via clipboard paste** (TEX-7). Save clipboard, set snippet, close picker so focus returns, send Ctrl+V via shell-side Clutter virtual input (no uinput/root), restore clipboard. Pasting bypasses the IME so it is Bamboo-safe. User's own Ctrl+V never triggers texpander.
-- [ ] **Terminal paste shortcut by wm_class** (TEX-8). Terminals need Ctrl+Shift+V. Read focused window wm_class from the shell extension and pick the paste chord.
-- [ ] **Zalem wheel slice** (TEX-9). modules/texpander.js with static meta {id, title, icon} + activate() opening the picker (pattern: modules/meowphone.js). One line in MODULES in extension.js; keep Rust FACTORIES in step.
-- [ ] **CLI: texpander pick / add / list** (TEX-10). Open picker from CLI or a GNOME custom shortcut; basic snippet management from terminal. *Status: base in place: `src/main.rs`.*
-- [ ] **Basic variables** (TEX-11). #{clipboard}, #{date}, #{time}, #{dateTime:fmt}, #{cursor}, #{input:prompt}, #{combo:kw}.
-- [ ] **Snippet manager window** (TEX-12). Add, edit, delete, search, groups enable/disable.
-- [ ] **Import from Beeftext JSON** (TEX-13). Map Beeftext combos/groups to texpander store.
+- [x] **Snippet store** (TEX-5). Fields: keyword, name, content, group, enabled, created/modified/last-used, use count. JSON file in ~/.config/texpander/. *Status: done: `src/store.rs`.*
+- [x] **Spotlight-style snippet picker** (TEX-6). Centred popup, fuzzy search over keyword/name/content, Enter inserts, Esc cancels, most-used ranks first. Trigger 2 of 2 (other is typed keyword). *Status: done: `src/picker.rs`, `src/search.rs`.*
+- [ ] **Insert via clipboard paste** (TEX-7). Save clipboard, set snippet, close picker so focus returns, send Ctrl+V via shell-side Clutter virtual input (no uinput/root), restore clipboard. Pasting bypasses the IME so it is Bamboo-safe. User's own Ctrl+V never triggers texpander. *Status: built in `gnome-extension/`; passes the headless GNOME Shell test (`gnome-extension/test/sandbox/run.sh`); not yet tried on a real desktop.*
+- [ ] **Terminal paste shortcut by wm_class** (TEX-8). Terminals need Ctrl+Shift+V. Read focused window wm_class from the shell extension and pick the paste chord. *Status: built (gsettings `terminal-wm-classes`); passes the headless test; not yet tried with real terminals.*
+- [ ] **Zalem wheel slice** (TEX-9). modules/texpander.js with static meta {id, title, icon} + activate() opening the picker (pattern: modules/meowphone.js). One line in MODULES in extension.js; keep Rust FACTORIES in step. *Status: slice in `contrib/zalem/texpander.js`, tested in the headless shell; still to copy into the Zalem repo.*
+- [x] **CLI: texpander pick / add / list** (TEX-10). Open picker from CLI or a GNOME custom shortcut; basic snippet management from terminal. *Status: done: `src/main.rs` (also `rm`, `manage`, `import beeftext`, `pick --json`).*
+- [x] **Basic variables** (TEX-11). #{clipboard}, #{date}, #{time}, #{dateTime:fmt}, #{cursor}, #{input:prompt}, #{combo:kw}. *Status: done: `src/vars.rs`.*
+- [x] **Snippet manager window** (TEX-12). Add, edit, delete, search, groups enable/disable. *Status: done: `src/manager.rs`, `texpander manage`.*
+- [ ] **Import from Beeftext JSON** (TEX-13). Map Beeftext combos/groups to texpander store. *Status: built: `src/beeftext.rs`, `texpander import beeftext`; still to check against a real Beeftext export.*
 
 ## Phase 2: Bamboo awareness
 
