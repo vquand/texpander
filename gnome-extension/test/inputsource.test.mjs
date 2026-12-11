@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {findSource, sourceLabel, sourceLang} from '../texpander@vquand.github.io/inputsource.js';
+import {findSource, isBamboo, sourceLabel, sourceLang} from '../texpander@vquand.github.io/inputsource.js';
 
 const xkb = (id, index = 0, shortName = id) => ({type: 'xkb', id, index, shortName});
 const ibus = (id, index = 0, shortName = '') => ({type: 'ibus', id, index, shortName});
@@ -34,4 +34,13 @@ test('switching picks the first matching source in the user\'s order', () => {
     assert.equal(findSource(sources, 'en').id, 'us');
     assert.equal(findSource([xkb('fr', 0)], 'en'), null);
     assert.equal(findSource([], 'vi'), null);
+});
+
+test('ibus-bamboo is told apart from other Vietnamese input', () => {
+    assert.equal(isBamboo(ibus('Bamboo')), true);
+    assert.equal(isBamboo(ibus('Bamboo::Us')), true);
+    assert.equal(isBamboo(ibus('Unikey')), false);
+    assert.equal(isBamboo(xkb('vn')), false);
+    assert.equal(isBamboo(xkb('bamboo')), false);
+    assert.equal(isBamboo(null), false);
 });

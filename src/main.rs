@@ -18,6 +18,7 @@
 //! - `texpander expand [--json] <keyword>`: expand one snippet, the clipboard on stdin; opens
 //!   the picker only to ask its `#{input:…}` prompts.
 
+mod bamboo;
 mod beeftext;
 mod evdev;
 mod input_source;

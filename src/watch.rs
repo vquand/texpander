@@ -7,13 +7,20 @@
 //! never logged or saved.
 //!
 //! Talk with the extension, one line each way:
-//! - stdin: `on` (the focused window may expand: not excluded, English input, TEX-20/21), `off`,
-//!   or `reset` (focus moved). It starts off. When stdin closes, it exits.
+//! - stdin: `on` (the focused window may expand: not excluded, English input, TEX-20/21), `vi`
+//!   (it may expand and Bamboo is typing, TEX-22), `off`, or `reset` (focus moved). It starts
+//!   off. When stdin closes, it exits.
 //! - stdout: `{"keyword": ";sig", "erase": 5, "suffix": " "}` when a keyword is typed: the
-//!   extension erases that many characters and pastes the snippet followed by `suffix`.
+//!   extension erases that many characters and pastes the snippet followed by `suffix`. Under
+//!   `vi` it adds `"bamboo": {"direct": 1, "ime": "sig "}`: of those characters, how many went
+//!   straight to the app and which went through Bamboo (see `bamboo.rs`). A keyword Bamboo is
+//!   composing together with letters typed before it is not reported. Then the first key pressed
+//!   after a keyword gives `{"typed": true}` (no more than that), so the extension can leave a
+//!   keyword alone when a key came in before it erased it.
 //!
 //! Exit code 2: no input device could be read, with the reason on stderr.
 
+use crate::bamboo::Words;
 use crate::evdev::{self, Event, Keys, Typed};
 use crate::store::{self, Store};
 use crate::typed::{self, Matcher, Rule};
@@ -97,7 +104,10 @@ pub fn run(explicit: Vec<PathBuf>) -> ExitCode {
 
     let mut keys = Keys::new(caps_lock_on());
     let mut matcher = Matcher::default();
+    let mut words = Words::default();
     let mut active = false;
+    let mut bamboo = false;
+    let mut after_hit = false;
     let mut rules = Rules { path: store::path(), modified: None, rules: vec![], broken: false };
     let mut out = io::stdout().lock();
     loop {
@@ -109,14 +119,17 @@ pub fn run(explicit: Vec<PathBuf>) -> ExitCode {
             Ok(Msg::Gone(path)) => {
                 open.remove(&path);
                 matcher.reset();
+                words.reset();
             }
             Ok(Msg::Control(c)) => {
                 match c.as_str() {
-                    "on" => active = true,
+                    "on" => (active, bamboo) = (true, false),
+                    "vi" => (active, bamboo) = (true, true),
                     "off" => active = false,
                     _ => {} // "reset", or a word from a newer extension
                 }
                 matcher.reset();
+                words.reset();
             }
             Ok(Msg::Event(e)) => {
                 let Some(t) = keys.event(e) else { continue };
@@ -127,11 +140,24 @@ pub fn run(explicit: Vec<PathBuf>) -> ExitCode {
                     Typed::Char(_) => matcher.feed(t, rules.get()),
                     _ => matcher.feed(t, &[]),
                 };
+                words.feed(t);
+                if std::mem::take(&mut after_hit)
+                    && writeln!(out, "{}", serde_json::json!({ "typed": true })).and_then(|_| out.flush()).is_err()
+                {
+                    return ExitCode::SUCCESS;
+                }
                 if let Some(h) = hit {
-                    let line = serde_json::json!({ "keyword": h.keyword, "erase": h.erase, "suffix": h.suffix });
+                    let mut line = serde_json::json!({ "keyword": h.keyword, "erase": h.erase, "suffix": h.suffix });
+                    let split = words.split(h.erase);
+                    words.reset();
+                    if bamboo {
+                        let Some(s) = split else { continue };
+                        line["bamboo"] = serde_json::json!({ "direct": s.direct, "ime": s.ime });
+                    }
                     if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
                         return ExitCode::SUCCESS; // the extension is gone
                     }
+                    after_hit = true;
                 }
             }
         }

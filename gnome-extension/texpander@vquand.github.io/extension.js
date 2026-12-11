@@ -1,4 +1,4 @@
-// Texpander's GNOME Shell side (TEX-3, TEX-7, TEX-8, TEX-14, TEX-16, TEX-17 to TEX-21).
+// Texpander's GNOME Shell side (TEX-3, TEX-7, TEX-8, TEX-14, TEX-16, TEX-17 to TEX-22).
 //
 // It opens the picker (`texpander pick --json`) from its own global shortcut or from the D-Bus
 // method io.github.vquand.Texpander.Pick (which the Zalem wheel slice calls), then inserts the
@@ -18,10 +18,17 @@
 // shell dialog), and when it reports a keyword, erases it with BackSpace and pastes the snippet
 // the same way as a pick. Its own key presses go through the Clutter virtual keyboard, which the
 // watcher never sees.
+//
+// Under Bamboo (opt-in too, the auto-expand-vietnamese setting, TEX-22) keywords are typed with
+// their Telex spelling and the screen shows what Bamboo made of them, so the extension follows
+// what Bamboo sends to the app (see bamboo.js) to know how much to erase. A word Bamboo is still
+// composing is committed first with a Shift tap. When the text can't be matched to the keyword,
+// nothing is expanded.
 
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import IBus from 'gi://IBus';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
@@ -30,9 +37,10 @@ import * as Keyboard from 'resource:///org/gnome/shell/ui/status/keyboard.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-import {mayExpand, parseRequest, withSuffix} from './autoexpand.js';
+import {expandMode, isKeyAfter, parseRequest, withSuffix} from './autoexpand.js';
+import {ImeTail, findErase} from './bamboo.js';
 import {clipboardEnv, pasteChord, parsePickOutput} from './insert.js';
-import {findSource, sourceLabel} from './inputsource.js';
+import {findSource, isBamboo, sourceLabel, sourceLang} from './inputsource.js';
 
 const BUS_NAME = 'io.github.vquand.Texpander';
 const OBJECT_PATH = '/io/github/vquand/Texpander';
@@ -48,6 +56,15 @@ const FOCUS_POLL_MS = 20;
 const WATCH_STDERR_LINES = 20;
 /** `texpander watch` exits with this when it can't read /dev/input. */
 const WATCH_NO_ACCESS = 2;
+/**
+ * Under Bamboo, a reported keyword waits for the input method to catch up: at least
+ * IME_MIN_WAIT_MS, then until it has sent nothing for IME_QUIET_MS and its text matches the
+ * keyword, at most IME_MAX_WAIT_MS.
+ */
+const IME_MIN_WAIT_MS = 50;
+const IME_QUIET_MS = 40;
+const IME_MAX_WAIT_MS = 500;
+const IME_POLL_MS = 10;
 
 const SOURCE_FILE = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'texpander', 'input-source']);
 
@@ -95,8 +112,13 @@ export default class TexpanderExtension extends Extension {
         this._watch = null;
         this._watchState = null;
         this._stateIdle = 0;
+        this._ime = new ImeTail();
+        this._imeContext = null;
+        /** A key was pressed after the keyword being expanded. */
+        this._keyAfterHit = false;
         this._settings.connectObject(
             'changed::auto-expand', () => this._syncWatch(),
+            'changed::auto-expand-vietnamese', () => this._sendState(),
             'changed::texpander-path', () => {
                 this._stopWatch();
                 this._syncWatch();
@@ -114,6 +136,7 @@ export default class TexpanderExtension extends Extension {
 
     disable() {
         this._stopWatch();
+        this._ime = null;
         this._settings?.disconnectObject(this);
         global.display.disconnectObject(this);
         global.stage.disconnectObject(this);
@@ -155,33 +178,133 @@ export default class TexpanderExtension extends Extension {
     /**
      * Expand a typed keyword (TEX-17): its snippet, erasing the keyword the user typed. A snippet
      * with #{input:…} opens the picker to ask, so the keyword is erased only once it is answered.
-     * @param {{keyword: string, erase: number, suffix: string}} req
+     * @param {{keyword: string, erase: number, suffix: string,
+     *   bamboo: {direct: number, ime: string}|null}} req
      */
     async _expand(req) {
-        if (this._busy || !this._mayExpand())
+        if (this._busy)
+            return;
+        // The watcher hears of a new input source a moment late: a keyword it reported for the
+        // other one is left alone.
+        const mode = this._expandMode();
+        if (mode === null || (mode === 'vi') !== (req.bamboo !== null))
             return;
         this._busy = true;
+        this._keyAfterHit = false;
+        // Under Bamboo the count is taken a little later, after Bamboo has caught up. A key the
+        // app gets straight from Bamboo meanwhile is not in what is followed, so the count would
+        // erase it in place of the keyword: then the keyword is left as typed.
+        const stop = req.bamboo ? () => this._keyAfterHit : () => false;
         try {
+            let erase = req.erase;
+            if (req.bamboo) {
+                erase = await this._eraseUnderBamboo(req.bamboo, stop);
+                if (erase === null) {
+                    console.warn('texpander: a keyword typed under Bamboo was left as typed: what Bamboo sent did not match it, or a key came after it');
+                    return;
+                }
+            }
             const target = global.display.focus_window;
             const saved = await getClipboardText();
             // The clipboard goes on stdin, which has no size limit.
             const out = await this._runTexpander(['expand', '--json', req.keyword], null, saved ?? '');
             if (out !== null)
-                await this._insert(target, saved, withSuffix(parsePickOutput(out), req.suffix), req.erase);
+                await this._insert(target, saved, withSuffix(parsePickOutput(out), req.suffix), erase, stop);
         } finally {
             this._busy = false;
+            this._ime?.clear(); // what it held was erased, or is no longer at the cursor
         }
+    }
+
+    /**
+     * How many characters a keyword typed under Bamboo takes on screen, once Bamboo has caught
+     * up (TEX-22); null when what Bamboo sent can't be matched to the keyword. A word Bamboo is
+     * still composing is committed first with a Shift tap, which ends a word in Bamboo, so all of
+     * the keyword is then erased with BackSpace like typed text.
+     * @param {{direct: number, ime: string}} b the keyword's characters that went straight to
+     *   the app (a count) and the ones that went through Bamboo
+     * @param {() => boolean} stop true once a key was pressed after the keyword
+     */
+    async _eraseUnderBamboo({direct, ime}, stop) {
+        let found = await this._settleIme(() => findErase(this._ime.text, this._ime.preedit, ime));
+        if (stop())
+            return null;
+        if (found?.preedit > 0 && this._keyboard) {
+            this._chord(['Shift_L']);
+            found = await this._settleIme(() => this._ime.preedit === '' ? findErase(this._ime.text, '', ime) : null);
+        }
+        return found ? direct + found.committed : null;
+    }
+
+    /** Wait for the input method to be quiet a moment and `find` to give an answer; null if not. */
+    async _settleIme(find) {
+        const start = GLib.get_monotonic_time();
+        let quietSince = start;
+        let version = this._ime.version;
+        for (;;) {
+            await sleep(IME_POLL_MS);
+            if (!this._ime)
+                return null; // disabled meanwhile
+            const now = GLib.get_monotonic_time();
+            if (this._ime.version !== version) {
+                version = this._ime.version;
+                quietSince = now;
+            }
+            if (now - start >= IME_MIN_WAIT_MS * 1000 && now - quietSince >= IME_QUIET_MS * 1000) {
+                const found = find();
+                if (found)
+                    return found;
+            }
+            if (now - start >= IME_MAX_WAIT_MS * 1000)
+                return null;
+        }
+    }
+
+    /**
+     * Follow what the input method sends to the focused app while it may be needed: auto-expand
+     * and auto-expand-vietnamese are on. Returns whether it is followed. The text stays in memory.
+     */
+    _followIme() {
+        const want = this._watch && this._settings?.get_boolean('auto-expand-vietnamese');
+        // GNOME Shell's IBus input context; it is replaced when IBus restarts.
+        const ctx = want ? Main.inputMethod?._context ?? null : null;
+        if (ctx === this._imeContext)
+            return ctx !== null;
+        this._imeContext?.disconnectObject(this);
+        this._imeContext = ctx;
+        this._ime?.clear();
+        const tail = this._ime;
+        ctx?.connectObject(
+            'commit-text', (_c, text) => tail.commit(text.get_text()),
+            'delete-surrounding-text', (_c, offset, n) => tail.deleteSurrounding(offset, n),
+            'update-preedit-text-with-mode', (_c, text, _pos, visible) => tail.setPreedit(text?.get_text() ?? '', visible),
+            'show-preedit-text', () => tail.showPreedit(true),
+            'hide-preedit-text', () => tail.showPreedit(false),
+            'forward-key-event', (_c, keyval, _code, state) => tail.forwardKey(IBus.keyval_name(keyval),
+                (state & IBus.ModifierType.SHIFT_MASK) !== 0, (state & IBus.ModifierType.RELEASE_MASK) !== 0),
+            'destroy', () => {
+                this._imeContext = null;
+                tail.clear();
+            },
+            this);
+        return ctx !== null;
     }
 
     /**
      * Paste `text` into `target` once it has focus again: erase `erase` characters first, press
      * Left for #{cursor}, switch the input source if asked, then put the user's clipboard back.
+     * When `stop` says so just before erasing, nothing is erased or pasted.
      */
-    async _insert(target, saved, {text, cursorBack, switchTo}, erase) {
+    async _insert(target, saved, {text, cursorBack, switchTo}, erase, stop = () => false) {
         if (text === '')
             return;
         setClipboardText(text);
         await this._waitForFocus(target);
+        if (stop()) {
+            if (saved !== null)
+                setClipboardText(saved); // nothing was pasted, so it can go back at once
+            return;
+        }
         // Erase at once: a key the user types meanwhile would be erased instead of the keyword.
         for (let i = 0; i < erase; i++)
             this._chord(['BackSpace']);
@@ -207,12 +330,14 @@ export default class TexpanderExtension extends Extension {
             setClipboardText(saved);
     }
 
-    /** Whether typed keywords may expand in the focused window now. */
-    _mayExpand() {
-        return mayExpand({
+    /** How typed keywords may expand in the focused window now: 'en', 'vi' or null. */
+    _expandMode() {
+        const source = this._sources?.currentSource ?? null;
+        return expandMode({
             wmClass: global.display.focus_window?.get_wm_class() ?? null,
             excluded: this._settings.get_strv('auto-expand-excluded-wm-classes'),
-            source: sourceLabel(this._sources?.currentSource ?? null),
+            source: isBamboo(source) ? 'bamboo' : sourceLang(source) ?? '',
+            vietnamese: this._followIme(),
             normal: Main.actionMode === Shell.ActionMode.NORMAL && !Main.sessionMode.isLocked,
         });
     }
@@ -241,6 +366,10 @@ export default class TexpanderExtension extends Extension {
         this._watch = {proc, cancel, stdin: proc.get_stdin_pipe()};
         this._watchState = null;
         this._readLines(proc.get_stdout_pipe(), cancel, line => {
+            if (isKeyAfter(line)) {
+                this._keyAfterHit = true;
+                return;
+            }
             const req = parseRequest(line);
             if (req)
                 this._expand(req).catch(logError);
@@ -278,6 +407,7 @@ export default class TexpanderExtension extends Extension {
             w.stdin.close(null); // the watcher exits when its stdin closes
         } catch {}
         w.proc.send_signal(15);
+        this._followIme();
     }
 
     /** Call `onLine` for each line `stream` gives, until it ends or `cancel` fires. */
@@ -298,7 +428,7 @@ export default class TexpanderExtension extends Extension {
         next();
     }
 
-    /** Tell the watcher one word: "on", "off" or "reset". */
+    /** Tell the watcher one word: "on", "vi", "off" or "reset". */
     _tellWatch(word) {
         if (!this._watch)
             return;
@@ -309,20 +439,21 @@ export default class TexpanderExtension extends Extension {
         }
     }
 
-    /** Send "on" or "off" when whether the focused window may expand has changed. */
+    /** Send "on", "vi" or "off" when how the focused window may expand has changed. */
     _sendState() {
         if (!this._watch)
             return;
-        const on = this._mayExpand();
-        if (on !== this._watchState) {
-            this._watchState = on;
-            this._tellWatch(on ? 'on' : 'off');
+        const word = {en: 'on', vi: 'vi'}[this._expandMode()] ?? 'off';
+        if (word !== this._watchState) {
+            this._watchState = word;
+            this._tellWatch(word);
         }
     }
 
     /** Focus moved, or the shell took or gave back the keyboard: forget what was typed. */
     _focusMoved() {
         this._tellWatch('reset');
+        this._ime?.clear();
         if (this._stateIdle)
             return;
         this._stateIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
