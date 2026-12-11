@@ -37,14 +37,6 @@ fn main() -> ExitCode {
 
 fn add(keyword: &str, content: &str, name: &str) -> std::io::Result<()> {
     let mut store = Store::load()?;
-    if store.snippets.iter().any(|s| s.keyword == keyword) {
-        return Err(std::io::Error::other(format!("keyword {keyword:?} already exists")));
-    }
-    store.snippets.push(Snippet {
-        keyword: keyword.into(),
-        name: name.into(),
-        content: content.into(),
-        ..Default::default()
-    });
+    store.add(Snippet { keyword: keyword.into(), name: name.into(), content: content.into(), ..Default::default() })?;
     store.save()
 }

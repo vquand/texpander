@@ -6153,8 +6153,11 @@ dependencies = [
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",
+ "jiff 1.1.1",
  "serde",
  "serde_json",
+ "tempfile",
+ "unicode-segmentation",
 ]
 
 [[package]]

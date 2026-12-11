@@ -45,14 +45,14 @@ impl Picker {
     }
 
     fn refresh(&mut self, cx: &App) {
-        self.hits = search::rank(&self.query.read(cx).value(), &self.store.snippets);
+        self.hits = search::rank(&self.query.read(cx).value(), &self.store);
         self.selected = 0;
     }
 
     fn pick(&mut self) {
         let Some(&i) = self.hits.get(self.selected) else { return };
         let content = self.store.snippets[i].content.clone();
-        self.store.snippets[i].uses += 1;
+        self.store.record_use(i);
         if let Err(e) = self.store.save() {
             eprintln!("texpander: could not save use count: {e}"); // the pick still goes through
         }
