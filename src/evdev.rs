@@ -6,7 +6,7 @@
 //!   devices (uinput, which tools such as ydotool type through), so synthetic input never counts.
 //! - `Keys` turns key events into what they typed on a US keyboard: a character, Backspace, or a
 //!   reset when the cursor may have moved or text came from elsewhere (Ctrl+V, a click, arrows,
-//!   Enter, Tab, Esc, any key with Ctrl, Alt or Super held).
+//!   Enter, Tab, Esc, any key with Ctrl, Alt or Super held), or a modifier pressed alone.
 //!
 //! Typed text is never logged or written anywhere; `Keys` keeps only the modifier state.
 
@@ -125,6 +125,9 @@ fn has_bit(words: &[u64], bit: u16) -> bool {
 pub enum Typed {
     Char(char),
     Backspace,
+    /// Shift, Ctrl, Alt, Super or Caps Lock was pressed. It types nothing, but under Bamboo it
+    /// ends the word being composed (TEX-22).
+    Modifier,
     /// The cursor may have moved, or text arrived that wasn't typed: forget what was typed.
     Reset,
 }
@@ -159,12 +162,12 @@ impl Keys {
         let down = value != 0; // 1 press, 2 autorepeat, 0 release
         if let Some(i) = [KEY_LEFTSHIFT, KEY_RIGHTSHIFT].iter().position(|&k| k == code) {
             self.shift[i] = down;
-            return None;
+            return (value == 1).then_some(Typed::Modifier);
         }
         let mods = [KEY_LEFTCTRL, KEY_RIGHTCTRL, KEY_LEFTALT, KEY_RIGHTALT, KEY_LEFTMETA, KEY_RIGHTMETA];
         if let Some(i) = mods.iter().position(|&k| k == code) {
             self.other_mods[i] = down;
-            return None;
+            return (value == 1).then_some(Typed::Modifier);
         }
         if !down {
             return None;
@@ -172,6 +175,7 @@ impl Keys {
         if code == KEY_CAPSLOCK {
             if value == 1 {
                 self.caps = !self.caps; // the LED event, when it comes, has the last word
+                return Some(Typed::Modifier);
             }
             return None;
         }
@@ -337,7 +341,8 @@ B: KEY=402000000 3803078f800d001 feffffdfffefffff fffffffffffffffe
         assert_eq!(tap(&mut k, 39), Some(Typed::Char(';')));
         assert_eq!(tap(&mut k, 31), Some(Typed::Char('s')));
         assert_eq!(tap(&mut k, KEY_SPACE), Some(Typed::Char(' ')));
-        assert_eq!(k.event(key(KEY_RIGHTSHIFT, 1)), None);
+        assert_eq!(k.event(key(KEY_RIGHTSHIFT, 1)), Some(Typed::Modifier));
+        assert_eq!(k.event(key(KEY_RIGHTSHIFT, 2)), None, "a held modifier repeats nothing");
         assert_eq!(tap(&mut k, 3), Some(Typed::Char('@')));
         assert_eq!(tap(&mut k, 31), Some(Typed::Char('S')));
         assert_eq!(k.event(key(KEY_RIGHTSHIFT, 0)), None);
@@ -358,7 +363,7 @@ B: KEY=402000000 3803078f800d001 feffffdfffefffff fffffffffffffffe
         k.event(key(KEY_LEFTSHIFT, 1));
         assert_eq!(tap(&mut k, 30), Some(Typed::Char('a')));
         k.event(key(KEY_LEFTSHIFT, 0));
-        assert_eq!(tap(&mut k, KEY_CAPSLOCK), None);
+        assert_eq!(tap(&mut k, KEY_CAPSLOCK), Some(Typed::Modifier));
         assert_eq!(tap(&mut k, 30), Some(Typed::Char('a')));
         k.event(Event { kind: EV_LED, code: LED_CAPSL, value: 1 }); // the LED is the truth
         assert_eq!(tap(&mut k, 30), Some(Typed::Char('A')));
@@ -367,7 +372,7 @@ B: KEY=402000000 3803078f800d001 feffffdfffefffff fffffffffffffffe
     #[test]
     fn paste_clicks_and_cursor_keys_reset() {
         let mut k = Keys::new(false);
-        k.event(key(KEY_LEFTCTRL, 1));
+        assert_eq!(k.event(key(KEY_LEFTCTRL, 1)), Some(Typed::Modifier));
         assert_eq!(tap(&mut k, 47), Some(Typed::Reset), "Ctrl+V");
         k.event(key(KEY_LEFTCTRL, 0));
         k.event(key(KEY_LEFTSHIFT, 1));

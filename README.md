@@ -7,11 +7,11 @@ Windows. Texpander brings the same idea to Linux.
 
 ## Status
 
-Phases 1 to 3 of [PLAN.md](PLAN.md): a picker that inserts into any app, variables, a snippet
+Phases 1 to 4 of [PLAN.md](PLAN.md): a picker that inserts into any app, variables, a snippet
 manager, a Beeftext importer, Vietnamese (ibus-bamboo) awareness (the picker shows whether you
 type English or Vietnamese, finds `địa chỉ` when you type `dia chi`, and a snippet can switch the
 input source after it is inserted), and typed keywords that expand while you type English
-(opt-in). Typed keywords under Bamboo come in phase 4.
+(opt-in), and also under ibus-bamboo (opt-in again, not yet tried with the real ibus-bamboo).
 
 ## How it works
 
@@ -60,8 +60,9 @@ loose --case insensitive ...`; change the defaults with `texpander defaults --ma
 `--case insensitive`. A snippet with `#{input:…}` opens the picker to ask, and the keyword is
 erased once you answer.
 
-It works only while your input source is English (a US keyboard layout): it pauses while
-ibus-bamboo or any other source is active. It never runs in a shell dialog (such as a password
+It works while your input source is English (a US keyboard layout), and under ibus-bamboo if you
+switch that on (see [Under Bamboo](#under-bamboo)); it pauses while any other source is active.
+It never runs in a shell dialog (such as a password
 prompt), on the lock screen or in the overview, and never in windows listed in
 `auto-expand-excluded-wm-classes` (password managers by default). Pasted text never expands, and a
 paste, click, held-down key, arrow key, Enter, Tab, Esc or any Ctrl, Alt or Super shortcut in the
@@ -101,6 +102,32 @@ gsettings --schemadir ~/.local/share/gnome-shell/extensions/texpander@vquand.git
 If texpander can't read the keyboard, GNOME shows a notification. If mice and touchpads can't be
 read, clicks can't stop a keyword from expanding.
 
+### Under Bamboo
+
+With `auto-expand-vietnamese` also on, typed keywords expand while ibus-bamboo is the input
+source:
+
+```sh
+gsettings --schemadir ~/.local/share/gnome-shell/extensions/texpander@vquand.github.io/schemas \
+  set org.gnome.shell.extensions.texpander auto-expand-vietnamese true
+```
+
+Keywords are matched on the keys you press, before Bamboo changes them, so type them with their
+Telex spelling: `omw` matches even though Bamboo shows `ơm`, and a keyword written `;đ` never
+matches (write `;dd`). The extension follows the text Bamboo sends to the app to know how much to
+erase, and when a word is still being composed (underlined), it ends it with a Shift tap first.
+It works without switching the input source. When it can't match Bamboo's text to the keyword it
+leaves the keyword as typed and logs a warning (without what you typed). That happens when:
+
+- a loose keyword starts inside a longer word (`tomw`: Bamboo composes `tơm` as one word);
+- a keyword's word was fixed with Backspace in one of Bamboo's backspace modes, or Bamboo
+  replaced text in a way the extension does not follow;
+- you keep typing within half a second of the keyword.
+
+Only ibus-bamboo is followed (Telex; other Vietnamese input methods still pause it). If you
+switch input sources with a Shift-only shortcut, the Shift tap could switch it; GNOME's default is
+Super+Space.
+
 ## Build
 
 Rust + [GPUI](https://gpui.rs) (the `gpui-pre` fork, which `gpui-component` needs). The GPUI
@@ -138,6 +165,7 @@ Settings, with `gsettings --schemadir ~/.local/share/gnome-shell/extensions/texp
 | `cursor-delay-ms` | `150` | Wait after pasting, before moving to `#{cursor}` |
 | `restore-delay-ms` | `400` | Wait before your clipboard is put back |
 | `auto-expand` | `false` | Expand typed keywords (see [Typed keywords](#typed-keywords)) |
+| `auto-expand-vietnamese` | `false` | Also expand typed keywords under ibus-bamboo (see [Under Bamboo](#under-bamboo)) |
 | `auto-expand-excluded-wm-classes` | password managers | Windows where typed keywords never expand |
 
 For the Zalem wheel, copy [contrib/zalem/texpander.js](contrib/zalem/texpander.js) into Zalem as
@@ -188,8 +216,10 @@ gnome-extension/test/sandbox/run.sh    # end to end, in a GNOME Shell of its own
 `run.sh` starts GNOME Shell on its own D-Bus session, home folder and Wayland display, so it never
 touches your desktop: nested in a private Xvfb display when Xvfb is installed (some machines map no
 windows in a headless shell), otherwise `gnome-shell --headless`. It needs gnome-shell 45+,
-python3-gi with GTK 4, and a Vulkan driver (mesa-vulkan-drivers gives a software one). The input
-source checks use the `vn` keyboard layout in place of ibus-bamboo, which the test cannot run.
+python3-gi with GTK 4, ibus, and a Vulkan driver (mesa-vulkan-drivers gives a software one).
+ibus-bamboo is not packaged there, so `bamboo.py`, a small Telex IBus engine written after
+ibus-bamboo's source, stands in for it (its pre-edit and surrounding-text modes), and the picker's
+input source checks use the `vn` keyboard layout.
 For typed keywords it does not read `/dev/input`: `texpander watch --device` reads a FIFO that
 `feed.py` writes keyboard events to, while the same keys are typed into the app.
 

@@ -54,9 +54,11 @@ cp -r "$REPO/gnome-extension/texpander@vquand.github.io" "$HERE/sandbox@texpande
 glib-compile-schemas "$EXT/texpander@vquand.github.io/schemas"
 gsettings set org.gnome.shell enabled-extensions "['texpander@vquand.github.io', 'sandbox@texpander.test']"
 gsettings set org.gnome.shell welcome-dialog-last-shown-version '999'
-# Two input sources, English and Vietnamese. ibus-bamboo needs a running ibus, so the xkb "vn"
-# layout stands in for it here; the extension counts both as Vietnamese.
-gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'vn')]"
+# Input sources: English, the xkb "vn" layout (Vietnamese for the picker checks), and bamboo.py,
+# a Telex IBus engine standing in for ibus-bamboo, which isn't packaged here. "Bamboo" is its
+# pre-edit mode (ibus-bamboo's default), "Bamboo::Bs" its surrounding-text mode.
+gsettings set org.gnome.desktop.input-sources sources \
+    "[('xkb', 'us'), ('xkb', 'vn'), ('ibus', 'Bamboo'), ('ibus', 'Bamboo::Bs')]"
 
 texpander add ";d" 'Today #{date}#{cursor}!' >/dev/null
 texpander add ";c" '[#{clipboard}]' >/dev/null
@@ -66,6 +68,7 @@ texpander add --switch en ";bye" ' Bye' >/dev/null
 texpander add ";sig" 'Best regards,' >/dev/null
 texpander add --match loose "omw" 'on my way' >/dev/null
 texpander add --case insensitive ";Addr" '12 Main St' >/dev/null
+texpander add ";dd" 'Đà Nẵng' >/dev/null
 TODAY=$(date +%F)
 # The GTK target needs a Python whose version matches the installed python3-gi.
 PY=
@@ -73,6 +76,13 @@ for p in python3 python3.13 python3.12 python3.11; do
     if command -v "$p" >/dev/null && "$p" -c 'import gi' 2>/dev/null; then PY=$p; break; fi
 done
 [[ -n "$PY" ]] || { echo "FAIL: no python3 with gi (python3-gi) found" >&2; exit 1; }
+command -v ibus-daemon >/dev/null || { echo "FAIL: ibus-daemon not found (the ibus package)" >&2; exit 1; }
+# gnome-shell starts ibus-daemon itself, which reads its engines from IBUS_COMPONENT_PATH: ibus's
+# own (the xkb:us::eng engine GNOME Shell uses for xkb sources) and bamboo.py.
+mkdir -p "$SANDBOX/ibus"
+cp /usr/share/ibus/component/*.xml "$SANDBOX/ibus/" 2>/dev/null || true
+"$PY" "$HERE/bamboo.py" --xml >"$SANDBOX/ibus/texpander-bamboo.xml"
+export IBUS_COMPONENT_PATH=$SANDBOX/ibus
 
 PIDS=()
 cleanup() {
@@ -81,6 +91,12 @@ cleanup() {
     rm -rf "$SANDBOX"
 }
 trap cleanup EXIT
+
+# gnome-shell leaves starting ibus-daemon to systemd when ibus ships a user unit, and there is
+# no systemd user session here, so start it on a fixed address that the shell and engines share.
+export IBUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/ibus
+ibus-daemon --panel disable --address "$IBUS_ADDRESS" >"$OUT/ibus.log" 2>&1 &
+PIDS+=($!)
 
 if command -v Xvfb >/dev/null; then
     exec {DFD}<> <(:)
@@ -436,10 +452,86 @@ typed "g "
 still "$S7" "g " || fail "a keyword begun in another window expanded: $(cat "$S7")"
 ok "focus change: ';si' in one window and 'g ' in another does not expand"
 
+# ---- Typed keywords under Bamboo (TEX-22) ----
+# Keys typed into the window go through bamboo.py; the watcher gets the same keys, and keywords
+# match their Telex spelling. The screen can differ from the keys: ';dd ' shows as ';đ '.
+# Keys go in one at a time, as a person types: sent all at once, a key the engine passes on to
+# the app can arrive after the text it commits for the keys after it.
+vtyped() {
+    local i
+    for ((i = 0; i < ${#1}; i++)); do sb Type "${1:i:1}"; sleep 0.05; done
+    feed text "$1"
+}
+S8=$SANDBOX/target8.json
+start_target org.texpander.Bamboo "$S8"
+sb SetInputSource "'Bamboo'"
+wait_for 3 input_is Bamboo || fail "could not switch to the Bamboo stand-in"
+sleep 0.5
+vtyped "tooi ;sig "
+still "$S8" "tôi ;sig " || fail "expanded under Bamboo with auto-expand-vietnamese off (or Bamboo typed: $(cat "$S8"))"
+ok "under Bamboo with auto-expand-vietnamese off: paused as before (TEX-21); Bamboo typed 'tôi'"
+
+tset auto-expand-vietnamese true
+sleep 0.5
+vtyped ";sig "
+wait_for 5 ends "$S8" "tôi ;sig Best regards, " || fail "strict ;sig not expanded under Bamboo: $(cat "$S8")"
+wait_for 3 clip_is OLD
+ok "under Bamboo: ';sig ' became 'Best regards, '"
+
+vtyped "a ;dd "
+wait_for 5 ends "$S8" "a Đà Nẵng " || fail "';dd ' (shown as ';đ ') not erased right: $(cat "$S8")"
+wait_for 3 clip_is OLD
+ok "';dd ', which Bamboo shows as ';đ ', erased as 3 characters and expanded"
+
+vtyped "b omw"
+wait_for 5 ends "$S8" "b on my way" || fail "loose omw (pre-edit 'ơm') not expanded: $(cat "$S8")"
+wait_for 3 clip_is OLD
+ok "loose 'omw', still being composed as 'ơm', committed, erased and expanded"
+
+N=$(count "$S8" "on my way")
+vtyped " tomw"
+sleep 1
+vtyped " "
+wait_for 3 ends "$S8" " tơm " || fail "'tomw' not typed as 'tơm': $(cat "$S8")"
+[[ "$(count "$S8" "on my way")" == "$N" ]] || fail "omw expanded inside the word tơm: $(cat "$S8")"
+ok "'tomw' stays 'tơm': the keyword is inside a word Bamboo is composing"
+
+vtyped "c ;ADDR."
+wait_for 5 ends "$S8" "c 12 Main St." || fail "';ADDR.' with capitals not expanded under Bamboo: $(cat "$S8")"
+wait_for 3 clip_is OLD
+ok "capitals: ';ADDR.' expanded with its '.'"
+
+vtyped "d ;sx"
+pressed BackSpace
+sleep 0.1
+vtyped "ig "
+wait_for 5 ends "$S8" "d Best regards, " || fail "Backspace under Bamboo not followed: $(cat "$S8")"
+wait_for 3 clip_is OLD
+ok "Backspace under Bamboo: ';sx', Backspace, 'ig ' expanded"
+
+sb SetInputSource "'Bamboo::Bs'"
+wait_for 3 input_is Bamboo::Bs || fail "could not switch to the Bamboo stand-in's surrounding-text mode"
+sleep 0.5
+vtyped "e ;dd "
+wait_for 5 ends "$S8" "e Đà Nẵng " || fail "';dd ' not expanded in Bamboo's surrounding-text mode: $(cat "$S8")"
+wait_for 3 clip_is OLD
+vtyped "f omw"
+wait_for 5 ends "$S8" "f on my way" || fail "omw not expanded in Bamboo's surrounding-text mode: $(cat "$S8")"
+wait_for 3 clip_is OLD
+ok "Bamboo's surrounding-text mode: ';dd ' and 'omw' expanded"
+
+tset auto-expand-vietnamese false
+sleep 0.5
+vtyped " ;sig "
+still "$S8" " ;sig " || fail "expanded under Bamboo after auto-expand-vietnamese was switched off: $(cat "$S8")"
+ok "auto-expand-vietnamese off again: paused under Bamboo"
+sb SetInputSource "'us'"
+wait_for 3 input_is us || fail "could not go back to us"
+
 tset auto-expand false
 wait_for 10 not_watching || fail "texpander watch still runs after auto-expand was switched off"
 sb Type " ;sig "
-still "$S7" " ;sig " || fail "expanded after auto-expand was switched off"
+still "$S8" " ;sig " || fail "expanded after auto-expand was switched off"
 ok "switching auto-expand off stops texpander watch"
 
 echo "all sandbox checks passed; screenshots in $OUT"

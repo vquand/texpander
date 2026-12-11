@@ -32,6 +32,14 @@ export function sourceLang(source) {
 }
 
 /**
+ * Whether a source is an ibus-bamboo engine, whose Telex typing typed keywords can follow (TEX-22).
+ * @param {{type: string, id: string}|null} source
+ */
+export function isBamboo(source) {
+    return source?.type === 'ibus' && /^bamboo\b/i.test(source.id ?? '');
+}
+
+/**
  * The label the picker shows: 'en' or 'vi', else the source's own short name, else ''.
  * @param {{type: string, id: string, shortName?: string}|null} source
  * @returns {string}

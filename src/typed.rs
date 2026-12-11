@@ -79,6 +79,7 @@ impl Matcher {
             Typed::Backspace => {
                 self.typed.pop();
             }
+            Typed::Modifier => {}
             Typed::Char(c) => {
                 if self.typed.len() == MAX_TYPED {
                     self.typed.remove(0);
