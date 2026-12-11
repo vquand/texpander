@@ -16,6 +16,10 @@ pub struct Snippet {
     /// counts as enabled.
     pub group: String,
     pub enabled: bool,
+    /// Input source to switch to after this snippet is inserted (TEX-16); `None` keeps the
+    /// current one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub switch_to: Option<Lang>,
     /// Ranks the picker: most used first.
     pub uses: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -35,10 +39,37 @@ impl Default for Snippet {
             content: String::new(),
             group: String::new(),
             enabled: true,
+            switch_to: None,
             uses: 0,
             created: None,
             modified: None,
             last_used: None,
+        }
+    }
+}
+
+/// An input source by language: English (an English keyboard layout) or Vietnamese
+/// (ibus-bamboo, or another Vietnamese input method or layout).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Lang {
+    En,
+    Vi,
+}
+
+impl Lang {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Lang::En => "en",
+            Lang::Vi => "vi",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Lang> {
+        match s {
+            "en" => Some(Lang::En),
+            "vi" => Some(Lang::Vi),
+            _ => None,
         }
     }
 }
@@ -206,7 +237,20 @@ mod tests {
         assert_eq!(s.snippets[0].uses, 0);
         assert!(s.snippets[0].enabled);
         assert!(s.snippets[0].created.is_none());
+        assert!(s.snippets[0].switch_to.is_none());
         assert!(s.groups.is_empty());
+    }
+
+    #[test]
+    fn switch_to_round_trips_and_is_left_out_when_unset() {
+        let st: Store =
+            serde_json::from_str(r#"{"snippets":[{"keyword":";a","switch_to":"vi"},{"keyword":";b"}]}"#).unwrap();
+        assert_eq!(st.snippets[0].switch_to, Some(Lang::Vi));
+        let json = serde_json::to_string(&st).unwrap();
+        assert_eq!(json.matches("switch_to").count(), 1, "{json}");
+        assert!(serde_json::from_str::<Store>(r#"{"snippets":[{"keyword":";a","switch_to":"fr"}]}"#).is_err());
+        assert_eq!(Lang::parse("en").map(Lang::as_str), Some("en"));
+        assert_eq!(Lang::parse("EN"), None);
     }
 
     #[test]

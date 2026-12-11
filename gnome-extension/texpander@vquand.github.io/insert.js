@@ -18,22 +18,24 @@ export function pasteChord(wmClass, terminals) {
 export const MAX_LEFT = 2000;
 
 /**
- * Read `texpander pick --json` output: `{"text": "...", "cursor_back": n}`. Anything that is not
- * that JSON is taken as plain text, so an older binary still works.
+ * Read `texpander pick --json` output: `{"text": "...", "cursor_back": n, "switch_to": "vi"}`.
+ * `switch_to` (TEX-16) is 'en', 'vi', or absent or null to keep the input source. Anything that
+ * is not that JSON is taken as plain text, so an older binary still works.
  * @param {string} stdout
- * @returns {{text: string, cursorBack: number}}
+ * @returns {{text: string, cursorBack: number, switchTo: 'en'|'vi'|null}}
  */
 export function parsePickOutput(stdout) {
     try {
         const v = JSON.parse(stdout);
         if (v && typeof v.text === 'string') {
             const n = Number.isInteger(v.cursor_back) && v.cursor_back > 0 ? v.cursor_back : 0;
-            return {text: v.text, cursorBack: Math.min(n, MAX_LEFT)};
+            const switchTo = v.switch_to === 'en' || v.switch_to === 'vi' ? v.switch_to : null;
+            return {text: v.text, cursorBack: Math.min(n, MAX_LEFT), switchTo};
         }
     } catch {
         // not JSON: plain text
     }
-    return {text: stdout, cursorBack: 0};
+    return {text: stdout, cursorBack: 0, switchTo: null};
 }
 
 /**

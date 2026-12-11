@@ -7,9 +7,10 @@ Windows. Texpander brings the same idea to Linux.
 
 ## Status
 
-Phase 1 of [PLAN.md](PLAN.md): a picker that inserts into any app, variables, a snippet manager
-and a Beeftext importer. Auto-expansion of typed keywords and Vietnamese (ibus-bamboo) awareness
-come in later phases.
+Phases 1 and 2 of [PLAN.md](PLAN.md): a picker that inserts into any app, variables, a snippet
+manager, a Beeftext importer, and Vietnamese (ibus-bamboo) awareness: the picker shows whether you
+type English or Vietnamese, finds `địa chỉ` when you type `dia chi`, and a snippet can switch the
+input source after it is inserted. Auto-expansion of typed keywords comes in later phases.
 
 ## How it works
 
@@ -26,6 +27,20 @@ Text goes in by clipboard paste, never by simulated typing, so an input method s
 ibus-bamboo cannot garble it. The GNOME Shell extension saves your clipboard, puts the snippet on
 it, presses Ctrl+V (Ctrl+Shift+V in terminals), and puts your clipboard text back. Only text is
 put back: an image on the clipboard is lost when you insert a snippet.
+
+## Vietnamese input
+
+- **The picker shows your input source**: `en` or `vi` beside the search box, and it follows a
+  switch made while the picker is open. The extension writes the active source to
+  `$XDG_RUNTIME_DIR/texpander/input-source` and the picker reads it. A source counts as `vi`
+  when it is ibus-bamboo, ibus-unikey, an m17n Vietnamese engine or the `vn` keyboard layout,
+  and as `en` for the us, gb, au, nz, ie and za layouts. Any other source shows its short name.
+- **Search ignores diacritics you leave out**: `dia chi` finds `địa chỉ`, and `d` finds `đ`.
+  Marks you do type still count, so `chó` does not find `chỏ`.
+- **Switch after inserting**: a snippet can switch to English or Vietnamese once it is pasted,
+  for example to start typing Vietnamese after an English greeting. Set it in the snippet
+  manager ("After inserting") or with `texpander add --switch vi ...`. The extension switches to
+  the first matching source in your GNOME input sources; with none, it leaves the source alone.
 
 ## Build
 
@@ -71,6 +86,7 @@ its header says.
 
 ```sh
 texpander add ";sig" "Best regards," "Signature" Work   # keyword, content, name, group
+texpander add --switch vi ";xc" "Xin chào " "Hello"     # switch to Vietnamese after inserting
 texpander rm ";sig"
 texpander list                                          # the store as JSON
 texpander manage                                        # the snippet manager window
@@ -81,7 +97,7 @@ texpander pick                                          # the picker (also the d
 Snippets live in `$XDG_CONFIG_HOME/texpander/snippets.json` (usually `~/.config/texpander/`).
 
 `pick` prints the expanded snippet to stdout and exits 0; `pick --json` prints
-`{"text": ..., "cursor_back": n}` for the extension. Esc or clicking away exits 1 with no output.
+`{"text": ..., "cursor_back": n, "switch_to": "en" | "vi" | null}` for the extension. Esc or clicking away exits 1 with no output.
 Inserting the text is the GNOME Shell side's job, because a Wayland app loses its clipboard offer
 when it exits.
 
@@ -103,12 +119,14 @@ An unknown variable is left as it is.
 ```sh
 cargo test
 node --test gnome-extension/test/*.test.mjs
-gnome-extension/test/sandbox/run.sh    # end to end, in a headless GNOME Shell
+gnome-extension/test/sandbox/run.sh    # end to end, in a GNOME Shell of its own
 ```
 
-`run.sh` starts `gnome-shell --headless` on its own D-Bus session, home folder and Wayland display,
-so it never touches your desktop. It needs gnome-shell 45+, python3-gi with GTK 4, and a Vulkan
-driver (mesa-vulkan-drivers gives a software one).
+`run.sh` starts GNOME Shell on its own D-Bus session, home folder and Wayland display, so it never
+touches your desktop: nested in a private Xvfb display when Xvfb is installed (some machines map no
+windows in a headless shell), otherwise `gnome-shell --headless`. It needs gnome-shell 45+,
+python3-gi with GTK 4, and a Vulkan driver (mesa-vulkan-drivers gives a software one). The input
+source checks use the `vn` keyboard layout in place of ibus-bamboo, which the test cannot run.
 
 ## License
 

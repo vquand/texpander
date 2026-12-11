@@ -29,11 +29,17 @@ test('terminals paste with Ctrl+Shift+V, other apps with Ctrl+V', () => {
 });
 
 test('pick output: JSON with cursor, or plain text', () => {
-    assert.deepEqual(parsePickOutput('{"text":"a\\nb","cursor_back":3}'), {text: 'a\nb', cursorBack: 3});
-    assert.deepEqual(parsePickOutput('{"text":"x","cursor_back":-1}'), {text: 'x', cursorBack: 0});
-    assert.deepEqual(parsePickOutput('{"text":"x","cursor_back":1e9}'), {text: 'x', cursorBack: MAX_LEFT});
-    assert.deepEqual(parsePickOutput('Best regards,'), {text: 'Best regards,', cursorBack: 0});
-    assert.deepEqual(parsePickOutput('{"other":1}'), {text: '{"other":1}', cursorBack: 0});
+    const none = {switchTo: null};
+    assert.deepEqual(parsePickOutput('{"text":"a\\nb","cursor_back":3}'), {text: 'a\nb', cursorBack: 3, ...none});
+    assert.deepEqual(parsePickOutput('{"text":"x","cursor_back":-1}'), {text: 'x', cursorBack: 0, ...none});
+    assert.deepEqual(parsePickOutput('{"text":"x","cursor_back":1e9}'), {text: 'x', cursorBack: MAX_LEFT, ...none});
+    assert.deepEqual(parsePickOutput('Best regards,'), {text: 'Best regards,', cursorBack: 0, ...none});
+    assert.deepEqual(parsePickOutput('{"other":1}'), {text: '{"other":1}', cursorBack: 0, ...none});
+    assert.deepEqual(parsePickOutput('{"text":"x","cursor_back":0,"switch_to":"vi"}'),
+        {text: 'x', cursorBack: 0, switchTo: 'vi'});
+    assert.deepEqual(parsePickOutput('{"text":"x","switch_to":"en"}'), {text: 'x', cursorBack: 0, switchTo: 'en'});
+    assert.deepEqual(parsePickOutput('{"text":"x","switch_to":"fr"}'), {text: 'x', cursorBack: 0, ...none});
+    assert.deepEqual(parsePickOutput('{"text":"x","switch_to":null}'), {text: 'x', cursorBack: 0, ...none});
 });
 
 test('a large clipboard is not put in the environment', () => {

@@ -2,7 +2,8 @@
 //! groups on and off. Every change re-reads the store file first and writes it at once, so a
 //! use counted by the picker in the meantime is never lost.
 
-use crate::store::{Snippet, Store};
+use crate::search;
+use crate::store::{Lang, Snippet, Store};
 use gpui::{
     App, Bounds, Context, Entity, Render, SharedString, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
     size,
@@ -11,24 +12,29 @@ use gpui_component::{
     Root,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    radio::{Radio, RadioGroup},
     switch::Switch,
 };
 use std::process::ExitCode;
 
-/// Indices of the snippets whose keyword, name, group or content contains every query word,
-/// sorted by keyword. Disabled snippets are listed too: this is where they are switched back on.
+/// Indices of the snippets whose keyword, name, group or content contains every query word, case
+/// and diacritics folded as in the picker, sorted by keyword. Disabled snippets are listed too:
+/// this is where they are switched back on.
 pub fn filter(query: &str, store: &Store) -> Vec<usize> {
-    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let words: Vec<Vec<char>> = query.split_whitespace().map(search::prepare).collect();
     let mut hits: Vec<usize> = (0..store.snippets.len())
         .filter(|&i| {
             let s = &store.snippets[i];
-            let hay = format!("{}\n{}\n{}\n{}", s.keyword, s.name, s.group, s.content).to_lowercase();
-            words.iter().all(|w| hay.contains(w.as_str()))
+            let hay = search::prepare(&format!("{}\n{}\n{}\n{}", s.keyword, s.name, s.group, s.content));
+            words.iter().all(|w| search::contains(&hay, w))
         })
         .collect();
     hits.sort_by(|&a, &b| store.snippets[a].keyword.to_lowercase().cmp(&store.snippets[b].keyword.to_lowercase()));
     hits
 }
+
+/// The "After inserting" choices, in the order the form shows them.
+const SWITCH_CHOICES: [Option<Lang>; 3] = [None, Some(Lang::En), Some(Lang::Vi)];
 
 struct Manager {
     store: Store,
@@ -41,6 +47,8 @@ struct Manager {
     group: Entity<InputState>,
     content: Entity<TextareaState>,
     enabled: bool,
+    /// Input source to switch to after inserting (TEX-16).
+    switch_to: Option<Lang>,
     status: SharedString,
     /// Delete was clicked once; the next click deletes. Any other action disarms it.
     delete_armed: bool,
@@ -73,6 +81,7 @@ impl Manager {
             group,
             content,
             enabled: true,
+            switch_to: None,
             status: "".into(),
             delete_armed: false,
         };
@@ -105,6 +114,7 @@ impl Manager {
         let s = i.map(|i| self.store.snippets[i].clone()).unwrap_or_default();
         self.editing = i.map(|_| s.keyword.clone());
         self.enabled = s.enabled;
+        self.switch_to = s.switch_to;
         self.keyword.update(cx, |f, cx| f.set_value(s.keyword, window, cx));
         self.name.update(cx, |f, cx| f.set_value(s.name, window, cx));
         self.group.update(cx, |f, cx| f.set_value(s.group, window, cx));
@@ -122,6 +132,7 @@ impl Manager {
             group: self.group.read(cx).value().trim().to_string(),
             content: self.content.read(cx).value().to_string(),
             enabled: self.enabled,
+            switch_to: self.switch_to,
             ..Default::default()
         };
         let keyword = snippet.keyword.clone();
@@ -239,6 +250,19 @@ impl Render for Manager {
                 },
             )))
             .child(
+                div().flex().gap_3().child("After inserting:").child(
+                    RadioGroup::horizontal("switch-to")
+                        .child(Radio::new("keep").label("keep input"))
+                        .child(Radio::new("en").label("switch to en"))
+                        .child(Radio::new("vi").label("switch to vi"))
+                        .selected_index(Some(SWITCH_CHOICES.iter().position(|&c| c == self.switch_to).unwrap_or(0)))
+                        .on_click(cx.listener(|this, i: &usize, _, cx| {
+                            this.switch_to = SWITCH_CHOICES[*i];
+                            cx.notify();
+                        })),
+                ),
+            )
+            .child(
                 div()
                     .flex()
                     .gap_2()
@@ -309,11 +333,12 @@ mod tests {
             ..Default::default()
         };
         let st = Store {
-            snippets: vec![s(";zz", "Home", "Personal"), s(";aa", "Work home", ""), s(";mm", "Other", "")],
+            snippets: vec![s(";zz", "Home", "Personal"), s(";aa", "Work home", ""), s(";mm", "Địa chỉ", "")],
             ..Default::default()
         };
         assert_eq!(filter("", &st), vec![1, 2, 0]);
         assert_eq!(filter("home", &st), vec![1, 0]); // disabled snippets still listed
         assert_eq!(filter("home personal", &st), vec![0]);
+        assert_eq!(filter("dia chi", &st), vec![2]); // diacritics folded, as in the picker
     }
 }

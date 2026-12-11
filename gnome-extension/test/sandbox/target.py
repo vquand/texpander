@@ -17,7 +17,7 @@ chords = []
 
 def dump(entry):
     with open(out, "w") as f:
-        json.dump({"text": entry.get_text(), "cursor": entry.get_position(), "chords": chords}, f)
+        json.dump({"text": entry.get_text(), "cursor": entry.get_position(), "chords": chords}, f, ensure_ascii=False)
 
 
 def on_key(_ctl, keyval, _code, state, entry):
