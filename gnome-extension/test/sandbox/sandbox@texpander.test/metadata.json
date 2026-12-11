@@ -1,0 +1,6 @@
+{
+  "uuid": "sandbox@texpander.test",
+  "name": "Texpander sandbox helper",
+  "description": "Test only, for gnome-extension/test/sandbox/run.sh: lets the script type keys, read focus and the clipboard, and take screenshots over D-Bus. Never install it on a real desktop.",
+  "shell-version": ["45", "46", "47", "48", "49"]
+}

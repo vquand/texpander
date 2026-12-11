@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.texpander" path="/org/gnome/shell/extensions/texpander/">
+    <key name="pick-shortcut" type="as">
+      <default><![CDATA[['<Super>semicolon']]]></default>
+      <summary>Shortcut that opens the snippet picker</summary>
+    </key>
+    <key name="texpander-path" type="s">
+      <default>'texpander'</default>
+      <summary>texpander binary to run (a name on PATH or a full path)</summary>
+    </key>
+    <key name="terminal-wm-classes" type="as">
+      <default>['gnome-terminal-server', 'org.gnome.Terminal', 'org.gnome.Console', 'kgx', 'org.gnome.Ptyxis', 'com.raggesilver.BlackBox', 'kitty', 'Alacritty', 'foot', 'footclient', 'org.wezfurlong.wezterm', 'com.mitchellh.ghostty', 'com.gexperts.Tilix', 'Tilix', 'terminator', 'org.kde.konsole', 'konsole']</default>
+      <summary>Window classes that paste with Ctrl+Shift+V</summary>
+    </key>
+    <key name="paste-delay-ms" type="i">
+      <range min="0" max="2000"/>
+      <default>60</default>
+      <summary>Wait after focus returns before pasting, in milliseconds</summary>
+    </key>
+    <key name="cursor-delay-ms" type="i">
+      <range min="0" max="2000"/>
+      <default>150</default>
+      <summary>Wait after pasting before moving the cursor to #{cursor}, in milliseconds</summary>
+    </key>
+    <key name="restore-delay-ms" type="i">
+      <range min="50" max="5000"/>
+      <default>400</default>
+      <summary>Wait after pasting before the old clipboard is put back, in milliseconds</summary>
+    </key>
+  </schema>
+</schemalist>

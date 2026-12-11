@@ -1,0 +1,8 @@
+{
+  "uuid": "texpander@vquand.github.io",
+  "name": "Texpander",
+  "description": "Opens the texpander snippet picker from a shortcut and pastes the chosen snippet into the focused window.",
+  "shell-version": ["45", "46", "47", "48", "49"],
+  "settings-schema": "org.gnome.shell.extensions.texpander",
+  "url": "https://github.com/vquand/texpander"
+}

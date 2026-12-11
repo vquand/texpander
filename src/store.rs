@@ -1,7 +1,8 @@
 //! Snippet store: one JSON file, `$XDG_CONFIG_HOME/texpander/snippets.json`.
 
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -11,27 +12,62 @@ pub struct Snippet {
     pub keyword: String,
     pub name: String,
     pub content: String,
+    /// Name of a group in `Store::groups`; empty means no group. A group that is not listed
+    /// counts as enabled.
     pub group: String,
     pub enabled: bool,
     /// Ranks the picker: most used first.
     pub uses: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modified: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<Timestamp>,
 }
 
 impl Default for Snippet {
     fn default() -> Self {
         // A snippet written by hand without "enabled" should work.
-        Self { keyword: String::new(), name: String::new(), content: String::new(), group: String::new(), enabled: true, uses: 0 }
+        Self {
+            keyword: String::new(),
+            name: String::new(),
+            content: String::new(),
+            group: String::new(),
+            enabled: true,
+            uses: 0,
+            created: None,
+            modified: None,
+            last_used: None,
+        }
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Group {
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+}
+
+impl Default for Group {
+    fn default() -> Self {
+        Self { name: String::new(), description: String::new(), enabled: true }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Store {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Group>,
     pub snippets: Vec<Snippet>,
 }
 
 pub fn path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .expect("neither XDG_CONFIG_HOME nor HOME is set");
@@ -39,9 +75,17 @@ pub fn path() -> PathBuf {
 }
 
 impl Store {
-    /// A missing file is an empty store; a broken one is an error, so it is never overwritten.
     pub fn load() -> io::Result<Self> {
-        match fs::read(path()) {
+        Self::load_from(&path())
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        self.save_to(&path())
+    }
+
+    /// A missing file is an empty store; a broken one is an error, so it is never overwritten.
+    pub fn load_from(path: &Path) -> io::Result<Self> {
+        match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e),
@@ -49,18 +93,111 @@ impl Store {
     }
 
     /// Write to a temp file then rename, so a crash never leaves a half-written store.
-    pub fn save(&self) -> io::Result<()> {
-        let path = path();
-        fs::create_dir_all(path.parent().unwrap())?;
+    pub fn save_to(&self, path: &Path) -> io::Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
         let tmp = path.with_extension("json.tmp");
         fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(io::Error::other)?)?;
         fs::rename(tmp, path)
     }
+
+    pub fn find(&self, keyword: &str) -> Option<usize> {
+        self.snippets.iter().position(|s| s.keyword == keyword)
+    }
+
+    pub fn group(&self, name: &str) -> Option<&Group> {
+        self.groups.iter().find(|g| g.name == name)
+    }
+
+    /// Whether a snippet can be picked or expanded: it and its group are both enabled.
+    pub fn is_active(&self, s: &Snippet) -> bool {
+        s.enabled && self.group(&s.group).is_none_or(|g| g.enabled)
+    }
+
+    /// Add a new snippet, stamping its times. Keywords are unique; an empty one is refused.
+    pub fn add(&mut self, mut snippet: Snippet) -> io::Result<usize> {
+        check_keyword(&snippet.keyword)?;
+        if self.find(&snippet.keyword).is_some() {
+            return Err(io::Error::other(format!("keyword {:?} already exists", snippet.keyword)));
+        }
+        let now = Timestamp::now();
+        snippet.created.get_or_insert(now);
+        snippet.modified.get_or_insert(now);
+        self.ensure_group(&snippet.group);
+        self.snippets.push(snippet);
+        Ok(self.snippets.len() - 1)
+    }
+
+    /// Replace snippet `i`, keeping its creation time and usage, and stamping `modified`.
+    pub fn update(&mut self, i: usize, mut snippet: Snippet) -> io::Result<()> {
+        check_keyword(&snippet.keyword)?;
+        if self.find(&snippet.keyword).is_some_and(|j| j != i) {
+            return Err(io::Error::other(format!("keyword {:?} already exists", snippet.keyword)));
+        }
+        let old = &self.snippets[i];
+        snippet.created = old.created;
+        snippet.uses = old.uses;
+        snippet.last_used = old.last_used;
+        snippet.modified = Some(Timestamp::now());
+        self.ensure_group(&snippet.group);
+        self.snippets[i] = snippet;
+        Ok(())
+    }
+
+    pub fn remove(&mut self, keyword: &str) -> Option<Snippet> {
+        self.find(keyword).map(|i| self.snippets.remove(i))
+    }
+
+    /// Count one use of `keyword` in the store file at `path`. It re-reads the file first, so a
+    /// snippet added or edited elsewhere while the picker was open is kept.
+    pub fn record_use_in(path: &Path, keyword: &str) -> io::Result<()> {
+        let mut st = Self::load_from(path)?;
+        match st.find(keyword) {
+            Some(i) => {
+                st.record_use(i);
+                st.save_to(path)
+            }
+            None => Ok(()), // removed meanwhile: nothing to count
+        }
+    }
+
+    /// Count one use of snippet `i`.
+    pub fn record_use(&mut self, i: usize) {
+        let s = &mut self.snippets[i];
+        s.uses = s.uses.saturating_add(1);
+        s.last_used = Some(Timestamp::now());
+    }
+
+    /// List a group the first time a snippet names it, so it can be switched off later.
+    pub fn ensure_group(&mut self, name: &str) {
+        if !name.is_empty() && self.group(name).is_none() {
+            self.groups.push(Group { name: name.into(), ..Default::default() });
+        }
+    }
+
+    pub fn set_group_enabled(&mut self, name: &str, enabled: bool) {
+        self.ensure_group(name);
+        if let Some(g) = self.groups.iter_mut().find(|g| g.name == name) {
+            g.enabled = enabled;
+        }
+    }
+}
+
+fn check_keyword(keyword: &str) -> io::Result<()> {
+    if keyword.trim().is_empty() {
+        return Err(io::Error::other("keyword is empty"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn s(keyword: &str) -> Snippet {
+        Snippet { keyword: keyword.into(), content: "x".into(), ..Default::default() }
+    }
 
     #[test]
     fn missing_fields_take_defaults() {
@@ -68,5 +205,72 @@ mod tests {
         assert_eq!(s.snippets[0].keyword, ";a");
         assert_eq!(s.snippets[0].uses, 0);
         assert!(s.snippets[0].enabled);
+        assert!(s.snippets[0].created.is_none());
+        assert!(s.groups.is_empty());
+    }
+
+    #[test]
+    fn add_stamps_and_refuses_duplicates() {
+        let mut st = Store::default();
+        let i = st.add(Snippet { group: "Work".into(), ..s(";a") }).unwrap();
+        assert!(st.snippets[i].created.is_some() && st.snippets[i].modified.is_some());
+        assert_eq!(st.groups.len(), 1);
+        assert!(st.add(s(";a")).is_err());
+        assert!(st.add(s("  ")).is_err());
+    }
+
+    #[test]
+    fn update_keeps_usage_and_creation() {
+        let mut st = Store::default();
+        let i = st.add(s(";a")).unwrap();
+        st.record_use(i);
+        let created = st.snippets[i].created;
+        st.update(i, Snippet { content: "new".into(), ..s(";b") }).unwrap();
+        assert_eq!(st.snippets[i].uses, 1);
+        assert_eq!(st.snippets[i].created, created);
+        assert!(st.snippets[i].last_used.is_some());
+        assert_eq!(st.snippets[i].keyword, ";b");
+        st.add(s(";c")).unwrap();
+        assert!(st.update(i, s(";c")).is_err());
+    }
+
+    #[test]
+    fn disabled_group_hides_its_snippets() {
+        let mut st = Store::default();
+        let i = st.add(Snippet { group: "Work".into(), ..s(";a") }).unwrap();
+        assert!(st.is_active(&st.snippets[i]));
+        st.set_group_enabled("Work", false);
+        assert!(!st.is_active(&st.snippets[i]));
+    }
+
+    #[test]
+    fn save_and_load_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("sub").join("snippets.json");
+        assert_eq!(Store::load_from(&p).unwrap(), Store::default());
+        let mut st = Store::default();
+        st.add(Snippet { group: "G".into(), ..s(";a") }).unwrap();
+        st.save_to(&p).unwrap();
+        assert_eq!(Store::load_from(&p).unwrap(), st);
+        fs::write(&p, "{broken").unwrap();
+        assert!(Store::load_from(&p).is_err());
+    }
+
+    #[test]
+    fn record_use_rereads_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("snippets.json");
+        let mut picker_copy = Store::default();
+        picker_copy.add(s(";a")).unwrap();
+        picker_copy.save_to(&p).unwrap();
+        // While the picker is open, the manager adds ;b.
+        let mut other = Store::load_from(&p).unwrap();
+        other.add(s(";b")).unwrap();
+        other.save_to(&p).unwrap();
+        Store::record_use_in(&p, ";a").unwrap();
+        Store::record_use_in(&p, ";gone").unwrap();
+        let st = Store::load_from(&p).unwrap();
+        assert!(st.find(";b").is_some(), "snippet added meanwhile was lost");
+        assert_eq!(st.snippets[st.find(";a").unwrap()].uses, 1);
     }
 }
