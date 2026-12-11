@@ -64,15 +64,17 @@ It works only while your input source is English (a US keyboard layout): it paus
 ibus-bamboo or any other source is active. It never runs in a shell dialog (such as a password
 prompt), on the lock screen or in the overview, and never in windows listed in
 `auto-expand-excluded-wm-classes` (password managers by default). Pasted text never expands, and a
-paste, click, arrow key, Enter, Tab, Esc or any Ctrl, Alt or Super shortcut in the middle of a
-keyword stops it expanding. Keywords must be typeable on a US keyboard.
+paste, click, held-down key, arrow key, Enter, Tab, Esc or any Ctrl, Alt or Super shortcut in the
+middle of a keyword stops it expanding. Keywords must be typeable on a US keyboard. Pause for a
+moment after a keyword: a key typed while it is being erased (a few hundredths of a second) can be
+erased in its place.
 
 ### Switching it on
 
 The extension runs `texpander watch`, which reads key presses from the keyboards, mice and
 touchpads in `/dev/input` (it does not grab them, so every key still reaches your apps). What you
 type stays in its memory, the last 64 characters at most; it is never logged or saved. Programs
-that inject keys (such as ydotool) are ignored.
+that inject keys (such as ydotool) are ignored; Bluetooth keyboards count.
 
 Reading `/dev/input` needs permission, which texpander does not set up for you. Either way, every
 program you run as yourself can then read your keyboard, which is what a typed-keyword expander

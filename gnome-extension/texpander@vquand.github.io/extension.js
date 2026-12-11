@@ -182,9 +182,10 @@ export default class TexpanderExtension extends Extension {
             return;
         setClipboardText(text);
         await this._waitForFocus(target);
-        await sleep(this._settings.get_int('paste-delay-ms'));
+        // Erase at once: a key the user types meanwhile would be erased instead of the keyword.
         for (let i = 0; i < erase; i++)
             this._chord(['BackSpace']);
+        await sleep(this._settings.get_int('paste-delay-ms'));
         const wmClass = global.display.focus_window?.get_wm_class() ?? null;
         this._chord(pasteChord(wmClass, this._settings.get_strv('terminal-wm-classes')));
         if (cursorBack > 0 || switchTo) {

@@ -320,7 +320,9 @@ start_target org.texpander.Typed "$S6"
 sb SetClipboard "OLD"
 
 watching && fail "texpander watch runs before auto-expand is switched on"
-typed ";sig "
+# Typed into the window only: with no watcher reading it, the FIFO would keep the keys for the next
+# one, which a real keyboard device never does.
+sb Type ";sig "
 still "$S6" ";sig " || fail "';sig ' expanded with auto-expand off: $(cat "$S6")"
 ok "auto-expand is off by default: no watcher runs, ';sig ' stays as typed"
 
@@ -436,7 +438,7 @@ ok "focus change: ';si' in one window and 'g ' in another does not expand"
 
 tset auto-expand false
 wait_for 10 not_watching || fail "texpander watch still runs after auto-expand was switched off"
-typed " ;sig "
+sb Type " ;sig "
 still "$S7" " ;sig " || fail "expanded after auto-expand was switched off"
 ok "switching auto-expand off stops texpander watch"
 

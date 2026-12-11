@@ -66,8 +66,10 @@ pub struct Device {
 }
 
 /// The real keyboards and pointers in `/proc/bus/input/devices` (the text of that file): devices
-/// with letter keys or a mouse or touch button. Virtual devices (bus 0006 or a sysfs path under
-/// /devices/virtual) are left out, so keys that a program injects never count as typed.
+/// with letter keys or a mouse or touch button. Devices that programs make with uinput (bus 0006 or
+/// a sysfs path under /devices/virtual/input) are left out, so keys that a program injects never
+/// count as typed. Bluetooth LE keyboards live under /devices/virtual/misc/uhid and are kept: only
+/// root can make a uhid device.
 pub fn devices(proc_devices: &str) -> Vec<Device> {
     proc_devices.split("\n\n").filter_map(parse_device).collect()
 }
@@ -79,7 +81,7 @@ fn parse_device(block: &str) -> Option<Device> {
         match tag {
             "I" => virt |= rest.split_whitespace().any(|f| f == "Bus=0006"),
             "N" => name = rest.strip_prefix("Name=").unwrap_or(rest).trim_matches('"').to_string(),
-            "S" => virt |= rest.strip_prefix("Sysfs=").is_some_and(|p| p.starts_with("/devices/virtual/")),
+            "S" => virt |= rest.strip_prefix("Sysfs=").is_some_and(|p| p.starts_with("/devices/virtual/input/")),
             "H" => {
                 event = rest
                     .strip_prefix("Handlers=")
@@ -179,6 +181,10 @@ impl Keys {
         if is_ignored(code) {
             return None;
         }
+        if value == 2 {
+            // The desktop repeats held keys at its own rate, not the kernel's, so the count would drift.
+            return Some(Typed::Reset);
+        }
         if self.other_mods.iter().any(|&m| m) {
             return Some(Typed::Reset); // Ctrl+V, Ctrl+A, Alt+Tab, Super+…: never typing
         }
@@ -274,6 +280,13 @@ B: PROP=0
 B: EV=3
 B: KEY=402000000 3803078f800d001 feffffdfffefffff fffffffffffffffe
 
+I: Bus=0005 Vendor=046d Product=b35b Version=0003
+N: Name=\"MX Keys\"
+S: Sysfs=/devices/virtual/misc/uhid/0005:046D:B35B.0004/input/input14
+H: Handlers=sysrq kbd event14
+B: EV=12001f
+B: KEY=402000000 3803078f800d001 feffffdfffefffff fffffffffffffffe
+
 I: Bus=0003 Vendor=1234 Product=5678 Version=0001
 N: Name=\"uinput keyboard on a USB bus\"
 S: Sysfs=/devices/virtual/input/input12
@@ -290,6 +303,7 @@ B: KEY=402000000 3803078f800d001 feffffdfffefffff fffffffffffffffe
             vec![
                 ("AT Translated Set 2 keyboard".into(), "/dev/input/event0".into()),
                 ("Logitech USB Receiver Mouse".into(), "/dev/input/event5".into()),
+                ("MX Keys".into(), "/dev/input/event14".into()),
             ]
         );
         assert!(devices("").is_empty());
@@ -327,7 +341,8 @@ B: KEY=402000000 3803078f800d001 feffffdfffefffff fffffffffffffffe
         assert_eq!(tap(&mut k, 3), Some(Typed::Char('@')));
         assert_eq!(tap(&mut k, 31), Some(Typed::Char('S')));
         assert_eq!(k.event(key(KEY_RIGHTSHIFT, 0)), None);
-        assert_eq!(k.event(key(31, 2)), Some(Typed::Char('s'))); // autorepeat types again
+        assert_eq!(k.event(key(31, 2)), Some(Typed::Reset), "a held key repeats at the desktop's rate");
+        assert_eq!(k.event(key(KEY_BACKSPACE, 2)), Some(Typed::Reset));
         assert_eq!(tap(&mut k, KEY_BACKSPACE), Some(Typed::Backspace));
         for c in "abc;'`[]\\,./-= ABC:\"~{}|<>?_+!)".chars() {
             let (code, shift) = us_key(c).unwrap();
