@@ -129,8 +129,18 @@ fn expand_into(content: &str, cx: &Context, depth: usize, out: &mut String, curs
 
 const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const MONTHS: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
-    "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 
 /// Format `t` with a Qt date-time format string (what Beeftext uses): d dd ddd dddd, M MM MMM
@@ -172,23 +182,29 @@ pub fn qt_format(t: &Zoned, fmt: &str) -> String {
                 let n = run.min(4);
                 let day = t.day();
                 let wd = DAYS[t.weekday().to_monday_zero_offset() as usize];
-                (n, match n {
-                    1 => day.to_string(),
-                    2 => format!("{day:02}"),
-                    3 => wd[..3].to_string(),
-                    _ => wd.to_string(),
-                })
+                (
+                    n,
+                    match n {
+                        1 => day.to_string(),
+                        2 => format!("{day:02}"),
+                        3 => wd[..3].to_string(),
+                        _ => wd.to_string(),
+                    },
+                )
             }
             'M' => {
                 let n = run.min(4);
                 let m = t.month();
                 let name = MONTHS[m as usize - 1];
-                (n, match n {
-                    1 => m.to_string(),
-                    2 => format!("{m:02}"),
-                    3 => name[..3].to_string(),
-                    _ => name.to_string(),
-                })
+                (
+                    n,
+                    match n {
+                        1 => m.to_string(),
+                        2 => format!("{m:02}"),
+                        3 => name[..3].to_string(),
+                        _ => name.to_string(),
+                    },
+                )
             }
             'y' if run >= 4 => (4, format!("{:04}", t.year())),
             'y' if run >= 2 => (2, format!("{:02}", t.year().rem_euclid(100))),
@@ -244,7 +260,12 @@ mod tests {
     fn run(content: &str, answers: &[(&str, &str)]) -> Expansion {
         let store = store();
         let answers = answers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let cx = Context { store: &store, now: at("2026-03-07T14:05:09.042+07:00[Asia/Ho_Chi_Minh]"), clipboard: "CLIP".into(), answers: &answers };
+        let cx = Context {
+            store: &store,
+            now: at("2026-03-07T14:05:09.042+07:00[Asia/Ho_Chi_Minh]"),
+            clipboard: "CLIP".into(),
+            answers: &answers,
+        };
         expand(content, &cx)
     }
 

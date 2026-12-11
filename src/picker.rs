@@ -8,8 +8,8 @@ use crate::{
     vars::{self, Expansion},
 };
 use gpui::{
-    App, Bounds, Context, Entity, KeyBinding, Render, Window, WindowBounds, WindowKind,
-    WindowOptions, actions, div, prelude::*, px, rgb, size,
+    App, Bounds, Context, Entity, KeyBinding, Render, Window, WindowBounds, WindowKind, WindowOptions, actions, div,
+    prelude::*, px, rgb, size,
 };
 use gpui_component::{
     Root,
@@ -171,11 +171,12 @@ impl Render for Picker {
             let s = &self.store.snippets[p.snippet];
             let n = p.answers.len();
             return root
-                .child(
-                    div()
-                        .text_color(rgb(0x90cdf4))
-                        .child(format!("{}  ({}/{})", if s.name.is_empty() { &s.keyword } else { &s.name }, n + 1, p.prompts.len())),
-                )
+                .child(div().text_color(rgb(0x90cdf4)).child(format!(
+                    "{}  ({}/{})",
+                    if s.name.is_empty() { &s.keyword } else { &s.name },
+                    n + 1,
+                    p.prompts.len()
+                )))
                 .child(div().child(p.prompts[n].clone()))
                 .child(Input::new(&p.answer));
         }
@@ -194,28 +195,27 @@ impl Render for Picker {
                 .rounded_md()
                 .when(n == self.selected, |d| d.bg(rgb(0x2d3748)))
                 .child(div().w(px(110.)).flex_none().text_color(rgb(0x90cdf4)).child(s.keyword.clone()))
-                .child(
-                    div()
-                        .flex_1()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .child(if s.name.is_empty() { preview } else { s.name.clone() }),
-                )
+                .child(div().flex_1().overflow_hidden().whitespace_nowrap().child(if s.name.is_empty() {
+                    preview
+                } else {
+                    s.name.clone()
+                }))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.selected = n;
                     this.pick(window, cx);
                 }))
         });
 
-        root.child(Input::new(&self.query))
-            .child(div().flex().flex_col().children(rows))
-            .when(self.hits.is_empty(), |d| {
+        root.child(Input::new(&self.query)).child(div().flex().flex_col().children(rows)).when(
+            self.hits.is_empty(),
+            |d| {
                 d.child(div().px_3().text_color(rgb(0x718096)).child(if self.store.snippets.is_empty() {
                     "No snippets yet: texpander add <keyword> <content>"
                 } else {
                     "No match"
                 }))
-            })
+            },
+        )
     }
 }
 

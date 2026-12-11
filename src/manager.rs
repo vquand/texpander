@@ -4,8 +4,8 @@
 
 use crate::store::{Snippet, Store};
 use gpui::{
-    App, Bounds, Context, Entity, Render, SharedString, Window, WindowBounds, WindowOptions, div,
-    prelude::*, px, rgb, size,
+    App, Bounds, Context, Entity, Render, SharedString, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
+    size,
 };
 use gpui_component::{
     Root,
@@ -56,7 +56,10 @@ impl Manager {
         let keyword = cx.new(|cx| InputState::new(window, cx).placeholder("Keyword, e.g. ;sig"));
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name (optional)"));
         let group = cx.new(|cx| InputState::new(window, cx).placeholder("Group (optional)"));
-        let content = cx.new(|cx| TextareaState::new(window, cx).placeholder("Snippet text. Variables: #{date} #{clipboard} #{cursor} #{input:Prompt} …"));
+        let content = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Snippet text. Variables: #{date} #{clipboard} #{cursor} #{input:Prompt} …")
+        });
         search.update(cx, |s, cx| s.focus(window, cx));
         let mut this = Self {
             store,
@@ -122,7 +125,8 @@ impl Manager {
         self.change(cx, move |st| {
             match editing.as_deref() {
                 Some(old) => {
-                    let i = st.find(old).ok_or_else(|| std::io::Error::other(format!("{old:?} was removed elsewhere")))?;
+                    let i =
+                        st.find(old).ok_or_else(|| std::io::Error::other(format!("{old:?} was removed elsewhere")))?;
                     st.update(i, snippet)?;
                 }
                 None => {
@@ -199,7 +203,8 @@ impl Render for Manager {
             .child(Input::new(&self.search))
             .child(div().id("list").flex_1().overflow_y_scroll().flex().flex_col().children(rows))
             .when(!self.store.groups.is_empty(), |d| {
-                d.child(div().text_color(rgb(0x90cdf4)).child("Groups")).child(div().flex().flex_wrap().gap_3().children(groups))
+                d.child(div().text_color(rgb(0x90cdf4)).child("Groups"))
+                    .child(div().flex().flex_wrap().gap_3().children(groups))
             });
 
         let form = div()
@@ -215,21 +220,27 @@ impl Render for Manager {
             .child(Input::new(&self.name))
             .child(Input::new(&self.group))
             .child(div().flex_1().child(Textarea::new(&self.content).h_full()))
-            .child(
-                Switch::new("enabled")
-                    .checked(self.enabled)
-                    .label("Enabled")
-                    .on_click(cx.listener(|this, on: &bool, _, cx| {
-                        this.enabled = *on;
-                        cx.notify();
-                    })),
-            )
+            .child(Switch::new("enabled").checked(self.enabled).label("Enabled").on_click(cx.listener(
+                |this, on: &bool, _, cx| {
+                    this.enabled = *on;
+                    cx.notify();
+                },
+            )))
             .child(
                 div()
                     .flex()
                     .gap_2()
-                    .child(Button::new("save").primary().label("Save").on_click(cx.listener(|this, _, _, cx| this.save(cx))))
-                    .child(Button::new("new").label("New").on_click(cx.listener(|this, _, window, cx| this.open(None, window, cx))))
+                    .child(
+                        Button::new("save")
+                            .primary()
+                            .label("Save")
+                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    )
+                    .child(
+                        Button::new("new")
+                            .label("New")
+                            .on_click(cx.listener(|this, _, window, cx| this.open(None, window, cx))),
+                    )
                     .when(self.editing.is_some(), |d| {
                         d.child(
                             Button::new("delete")
@@ -241,15 +252,7 @@ impl Render for Manager {
             )
             .child(div().text_color(rgb(0xa0aec0)).child(self.status.clone()));
 
-        div()
-            .size_full()
-            .flex()
-            .gap_4()
-            .p_3()
-            .bg(rgb(0x1a2029))
-            .text_color(rgb(0xe2e8f0))
-            .child(list)
-            .child(form)
+        div().size_full().flex().gap_4().p_3().bg(rgb(0x1a2029)).text_color(rgb(0xe2e8f0)).child(list).child(form)
     }
 }
 
@@ -286,8 +289,17 @@ mod tests {
 
     #[test]
     fn filter_matches_all_words_and_sorts_by_keyword() {
-        let s = |k: &str, n: &str, g: &str| Snippet { keyword: k.into(), name: n.into(), group: g.into(), enabled: false, ..Default::default() };
-        let st = Store { snippets: vec![s(";zz", "Home", "Personal"), s(";aa", "Work home", ""), s(";mm", "Other", "")], ..Default::default() };
+        let s = |k: &str, n: &str, g: &str| Snippet {
+            keyword: k.into(),
+            name: n.into(),
+            group: g.into(),
+            enabled: false,
+            ..Default::default()
+        };
+        let st = Store {
+            snippets: vec![s(";zz", "Home", "Personal"), s(";aa", "Work home", ""), s(";mm", "Other", "")],
+            ..Default::default()
+        };
         assert_eq!(filter("", &st), vec![1, 2, 0]);
         assert_eq!(filter("home", &st), vec![1, 0]); // disabled snippets still listed
         assert_eq!(filter("home personal", &st), vec![0]);

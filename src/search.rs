@@ -16,10 +16,7 @@ pub fn rank(query: &str, store: &Store) -> Vec<usize> {
         .filter_map(|(i, s)| score(&words, s).map(|score| (score, s, i)))
         .collect();
     hits.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then(b.1.uses.cmp(&a.1.uses))
-            .then(b.1.last_used.cmp(&a.1.last_used))
-            .then(a.2.cmp(&b.2))
+        b.0.cmp(&a.0).then(b.1.uses.cmp(&a.1.uses)).then(b.1.last_used.cmp(&a.1.last_used)).then(a.2.cmp(&b.2))
     });
     hits.into_iter().map(|h| h.2).collect()
 }
@@ -87,7 +84,8 @@ mod tests {
 
     #[test]
     fn disabled_group_hidden_and_recent_breaks_ties() {
-        let mut all = store(vec![s(";a", "", "", 1), s(";b", "", "", 1), Snippet { group: "Off".into(), ..s(";c", "", "", 9) }]);
+        let mut all =
+            store(vec![s(";a", "", "", 1), s(";b", "", "", 1), Snippet { group: "Off".into(), ..s(";c", "", "", 9) }]);
         all.set_group_enabled("Off", false);
         all.snippets[1].last_used = Some(Timestamp::now());
         assert_eq!(rank("", &all), vec![1, 0]);
