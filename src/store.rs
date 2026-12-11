@@ -149,6 +149,19 @@ impl Store {
         self.find(keyword).map(|i| self.snippets.remove(i))
     }
 
+    /// Count one use of `keyword` in the store file at `path`. It re-reads the file first, so a
+    /// snippet added or edited elsewhere while the picker was open is kept.
+    pub fn record_use_in(path: &Path, keyword: &str) -> io::Result<()> {
+        let mut st = Self::load_from(path)?;
+        match st.find(keyword) {
+            Some(i) => {
+                st.record_use(i);
+                st.save_to(path)
+            }
+            None => Ok(()), // removed meanwhile: nothing to count
+        }
+    }
+
     /// Count one use of snippet `i`.
     pub fn record_use(&mut self, i: usize) {
         let s = &mut self.snippets[i];
@@ -241,5 +254,23 @@ mod tests {
         assert_eq!(Store::load_from(&p).unwrap(), st);
         fs::write(&p, "{broken").unwrap();
         assert!(Store::load_from(&p).is_err());
+    }
+
+    #[test]
+    fn record_use_rereads_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("snippets.json");
+        let mut picker_copy = Store::default();
+        picker_copy.add(s(";a")).unwrap();
+        picker_copy.save_to(&p).unwrap();
+        // While the picker is open, the manager adds ;b.
+        let mut other = Store::load_from(&p).unwrap();
+        other.add(s(";b")).unwrap();
+        other.save_to(&p).unwrap();
+        Store::record_use_in(&p, ";a").unwrap();
+        Store::record_use_in(&p, ";gone").unwrap();
+        let st = Store::load_from(&p).unwrap();
+        assert!(st.find(";b").is_some(), "snippet added meanwhile was lost");
+        assert_eq!(st.snippets[st.find(";a").unwrap()].uses, 1);
     }
 }

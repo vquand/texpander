@@ -4,7 +4,7 @@
 
 use crate::{
     search,
-    store::Store,
+    store::{self, Store},
     vars::{self, Expansion},
 };
 use gpui::{
@@ -127,8 +127,7 @@ impl Picker {
             &self.store.snippets[i].content,
             &vars::Context { store: &self.store, now, clipboard, answers: &answers },
         );
-        self.store.record_use(i);
-        if let Err(e) = self.store.save() {
+        if let Err(e) = Store::record_use_in(&store::path(), &self.store.snippets[i].keyword) {
             eprintln!("texpander: could not save use count: {e}"); // the pick still goes through
         }
         let mut out = std::io::stdout();
