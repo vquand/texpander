@@ -42,5 +42,15 @@
       <default>['org.keepassxc.KeePassXC', 'KeePassXC', '1Password', 'Bitwarden']</default>
       <summary>Window classes where typed keywords never expand</summary>
     </key>
+    <key name="emoji-shortcodes" type="b">
+      <default>false</default>
+      <summary>Replace a typed emoji shortcode such as :smile: with its emoji</summary>
+      <description>Needs auto-expand. Works with English input, not under Bamboo. Names are GitHub's (gemoji), in English.</description>
+    </key>
+    <key name="emoji-excluded-wm-classes" type="as">
+      <default>['Slack', 'discord', 'Element']</default>
+      <summary>Window classes where emoji shortcodes never expand</summary>
+      <description>Apps that turn :shortcodes: into emoji themselves. Windows in auto-expand-excluded-wm-classes are left alone too.</description>
+    </key>
   </schema>
 </schemalist>

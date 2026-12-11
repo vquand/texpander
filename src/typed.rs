@@ -8,6 +8,7 @@
 //! Case-sensitive keywords must be typed exactly; others match in any case. Only characters a
 //! US keyboard types reach this, so a keyword with other characters never expands.
 
+use crate::emoji;
 use crate::evdev::Typed;
 use crate::store::{Matching, Store};
 
@@ -104,6 +105,33 @@ impl Matcher {
             .filter(|r| matches(r, &self.typed[self.typed.len() - r.chars.len()..]))
             .max_by_key(|r| r.chars.len())
             .map(|r| Hit { keyword: r.keyword.clone(), erase: r.chars.len(), suffix: String::new() })
+    }
+
+    /// An emoji shortcode such as `:smile:` that the typed text ends with (TEX-25), and its
+    /// emoji. The opening colon must start a word: it follows a space, an opening bracket or a
+    /// quote, or nothing. A hit clears what was typed.
+    pub fn emoji(&mut self) -> Option<(Hit, &'static str)> {
+        let t = &self.typed;
+        let (&last, body) = t.split_last()?;
+        if last != ':' {
+            return None;
+        }
+        let open = body.iter().rposition(|&c| c == ':')?;
+        let name = &body[open + 1..];
+        if name.is_empty() || !name.iter().all(|&c| emoji::is_name_char(c)) {
+            return None;
+        }
+        match open.checked_sub(1).map(|i| t[i]) {
+            None if self.cut => return None,
+            None => {}
+            Some(c) if c.is_whitespace() || "([{\"'".contains(c) => {}
+            Some(_) => return None,
+        }
+        let name: String = name.iter().collect();
+        let e = emoji::lookup(&name)?;
+        let hit = Hit { keyword: format!(":{name}:"), erase: name.len() + 2, suffix: String::new() };
+        self.reset();
+        Some((hit, e))
     }
 
     /// A strict keyword that is the whole word before `c`, when `c` is a delimiter.
@@ -213,6 +241,30 @@ mod tests {
         assert_eq!(typing(&mut m, &rules, ";si\u{1b}g "), vec![], "reset in the middle");
         assert_eq!(typing(&mut m, &rules, "\u{1b};sig "), vec![hit(";sig", 5, " ")], "a reset starts a word");
         assert_eq!(typing(&mut m, &rules, "\u{8}\u{8}"), vec![], "backspace with nothing typed");
+    }
+
+    #[test]
+    fn emoji_shortcodes() {
+        let rules = rules(&store());
+        let mut m = Matcher::default();
+        let emoji = |m: &mut Matcher, text: &str| {
+            let mut out = vec![];
+            for c in text.chars() {
+                assert_eq!(m.feed(Typed::Char(c), &rules), None);
+                if let Some((h, e)) = m.emoji() {
+                    out.push((h.keyword, h.erase, e));
+                }
+            }
+            out
+        };
+        assert_eq!(emoji(&mut m, ":smile:"), vec![(":smile:".into(), 7, "\u{1F604}")]);
+        assert_eq!(
+            emoji(&mut m, "ok :+1: (:tada:"),
+            vec![(":+1:".into(), 4, "\u{1F44D}"), (":tada:".into(), 6, "\u{1F389}")]
+        );
+        assert_eq!(emoji(&mut m, " x:smile: 10:100: :Smile: :nope: :: "), vec![], "inside a word, capitals, unknown");
+        // A hit starts a new word, as the snippet put in its place does.
+        assert_eq!(emoji(&mut m, ":smile::smile:").len(), 2);
     }
 
     #[test]

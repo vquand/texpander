@@ -4,6 +4,7 @@
 
 use crate::{
     input_source, search,
+    settings::Settings,
     store::{self, Lang, Store},
     vars::{self, Expansion},
 };
@@ -34,7 +35,9 @@ pub enum Output {
     Text,
     /// `{"text": …, "cursor_back": n, "switch_to": "en" | "vi" | null}` for the shell side,
     /// which presses Left n times after pasting so the cursor lands on `#{cursor}`, then switches
-    /// the input source if the snippet asks for it (TEX-16).
+    /// the input source if the snippet asks for it (TEX-16). A rich text snippet adds `"html"`
+    /// (TEX-24); one with keys or delays adds `"steps"`, which the shell side follows in place of
+    /// `text` (TEX-23; see `vars::Step`).
     Json,
 }
 
@@ -191,7 +194,9 @@ impl Picker {
 /// Expand snippet `i` of `store`, count the use and print it as `output` says.
 pub fn deliver(store: &Store, i: usize, answers: &HashMap<String, String>, clipboard: String, output: Output) {
     let now = jiff::ZonedDateTime::now();
-    let e = vars::expand(&store.snippets[i].content, &vars::Context { store, now, clipboard, answers });
+    let shell = Settings::for_store(&store::path()).shell;
+    let s = &store.snippets[i];
+    let e = vars::expand(&s.content, s.html, &vars::Context { store, now, clipboard, answers, shell });
     if let Err(e) = Store::record_use_in(&store::path(), &store.snippets[i].keyword) {
         eprintln!("texpander: could not save use count: {e}"); // the insert still goes through
     }
@@ -203,12 +208,19 @@ pub fn deliver(store: &Store, i: usize, answers: &HashMap<String, String>, clipb
 fn render(e: &Expansion, switch_to: Option<Lang>, output: Output) -> String {
     match output {
         Output::Text => e.text.clone(),
-        Output::Json => serde_json::json!({
-            "text": e.text,
-            "cursor_back": e.cursor_back,
-            "switch_to": switch_to.map(Lang::as_str),
-        })
-        .to_string(),
+        Output::Json => {
+            let mut v = serde_json::json!({
+                "text": e.text,
+                "cursor_back": e.cursor_back,
+                "switch_to": switch_to.map(Lang::as_str),
+            });
+            if e.has_actions() {
+                v["steps"] = e.steps.iter().map(vars::Step::to_json).collect();
+            } else if let Some(html) = e.html() {
+                v["html"] = html.into();
+            }
+            v.to_string()
+        }
     }
 }
 
@@ -359,11 +371,40 @@ mod tests {
 
     #[test]
     fn json_output_carries_cursor() {
-        let e = Expansion { text: "a\"b".into(), cursor_back: 2 };
+        let e = Expansion {
+            text: "a\"b".into(),
+            cursor_back: 2,
+            steps: vec![vars::Step::Text { text: "a\"b".into(), html: None }],
+        };
         assert_eq!(render(&e, Some(Lang::Vi), Output::Text), "a\"b");
         let v: serde_json::Value = serde_json::from_str(&render(&e, None, Output::Json)).unwrap();
         assert_eq!(v, serde_json::json!({ "text": "a\"b", "cursor_back": 2, "switch_to": null }));
         let v: serde_json::Value = serde_json::from_str(&render(&e, Some(Lang::Vi), Output::Json)).unwrap();
         assert_eq!(v["switch_to"], "vi");
+    }
+
+    #[test]
+    fn json_output_carries_html_and_steps() {
+        let text = |t: &str, h: Option<&str>| vars::Step::Text { text: t.into(), html: h.map(Into::into) };
+        let rich = Expansion { text: "x".into(), cursor_back: 0, steps: vec![text("x", Some("<b>x</b>"))] };
+        let v: serde_json::Value = serde_json::from_str(&render(&rich, None, Output::Json)).unwrap();
+        assert_eq!((v["html"].as_str(), v.get("steps")), (Some("<b>x</b>"), None));
+        let stepped = Expansion {
+            text: "ab".into(),
+            cursor_back: 0,
+            steps: vec![
+                text("a", None),
+                vars::Step::Keys { keys: vec!["Tab".into()], times: 2 },
+                vars::Step::Delay { ms: 5 },
+                text("b", Some("<i>b</i>")),
+            ],
+        };
+        let v: serde_json::Value = serde_json::from_str(&render(&stepped, None, Output::Json)).unwrap();
+        assert_eq!(v.get("html"), None);
+        assert_eq!(
+            v["steps"],
+            serde_json::json!([{"text": "a"}, {"keys": ["Tab"], "times": 2}, {"delay": 5}, {"text": "b", "html": "<i>b</i>"}])
+        );
+        assert_eq!(render(&stepped, None, Output::Text), "ab");
     }
 }

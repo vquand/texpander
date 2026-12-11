@@ -1,10 +1,10 @@
 # Agent notes
 
-## Plan
+## Features
 
-All work items are in [PLAN.md](PLAN.md), grouped by phase. Each one mirrors an item in the
-OpenBoard project `TEX` (`openboard tasks TEX`). When you start, finish or change an item,
-update both.
+Features and their state are in the table under Features in [README.md](README.md). Each one
+has an id in the OpenBoard project `TEX` (`openboard tasks TEX`). When you add, finish or change
+a feature, update both.
 
 ## Build and test
 
@@ -25,4 +25,5 @@ Send build output to a file and read only the tail or the errors.
   a Wayland app loses its clipboard offer when it exits.
 - `gpui` is the `gpui-pre` fork pinned to the exact version `gpui-component` needs, with the
   matching `gpui-pre-platform`. Update all three together.
-- Ibus-bamboo support comes in phases (see PLAN.md). Don't build later-phase features early.
+- `#{shell:...}` stays off by default, and its setting lives outside the snippet file, so no
+  import or restore can switch it on.

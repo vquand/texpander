@@ -9,14 +9,17 @@
 //! Talk with the extension, one line each way:
 //! - stdin: `on` (the focused window may expand: not excluded, English input, TEX-20/21), `vi`
 //!   (it may expand and Bamboo is typing, TEX-22), `off`, or `reset` (focus moved). It starts
-//!   off. When stdin closes, it exits.
+//!   off. `emoji` and `noemoji` switch emoji shortcodes on and off (TEX-25; off at the start).
+//!   When stdin closes, it exits.
 //! - stdout: `{"keyword": ";sig", "erase": 5, "suffix": " "}` when a keyword is typed: the
 //!   extension erases that many characters and pastes the snippet followed by `suffix`. Under
 //!   `vi` it adds `"bamboo": {"direct": 1, "ime": "sig "}`: of those characters, how many went
 //!   straight to the app and which went through Bamboo (see `bamboo.rs`). A keyword Bamboo is
 //!   composing together with letters typed before it is not reported. Then the first key pressed
 //!   after a keyword gives `{"typed": true}` (no more than that), so the extension can leave a
-//!   keyword alone when a key came in before it erased it.
+//!   keyword alone when a key came in before it erased it. An emoji shortcode such as `:smile:`,
+//!   typed under `on` with emoji switched on, is reported the same way with `"emoji": "😄"` added:
+//!   the extension pastes that emoji in its place.
 //!
 //! Exit code 2: no input device could be read, with the reason on stderr.
 
@@ -107,6 +110,7 @@ pub fn run(explicit: Vec<PathBuf>) -> ExitCode {
     let mut words = Words::default();
     let mut active = false;
     let mut bamboo = false;
+    let mut emoji = false;
     let mut after_hit = false;
     let mut rules = Rules { path: store::path(), modified: None, rules: vec![], broken: false };
     let mut out = io::stdout().lock();
@@ -126,6 +130,8 @@ pub fn run(explicit: Vec<PathBuf>) -> ExitCode {
                     "on" => (active, bamboo) = (true, false),
                     "vi" => (active, bamboo) = (true, true),
                     "off" => active = false,
+                    "emoji" => emoji = true,
+                    "noemoji" => emoji = false,
                     _ => {} // "reset", or a word from a newer extension
                 }
                 matcher.reset();
@@ -136,10 +142,18 @@ pub fn run(explicit: Vec<PathBuf>) -> ExitCode {
                 if !active {
                     continue;
                 }
-                let hit = match t {
+                let mut hit = match t {
                     Typed::Char(_) => matcher.feed(t, rules.get()),
                     _ => matcher.feed(t, &[]),
                 };
+                // Emoji shortcodes are for English input only: Bamboo would change their letters.
+                let mut emoji_hit = None;
+                if hit.is_none() && emoji && !bamboo && t == Typed::Char(':') {
+                    emoji_hit = matcher.emoji().map(|(h, e)| {
+                        hit = Some(h);
+                        e
+                    });
+                }
                 words.feed(t);
                 if std::mem::take(&mut after_hit)
                     && writeln!(out, "{}", serde_json::json!({ "typed": true })).and_then(|_| out.flush()).is_err()
@@ -148,6 +162,9 @@ pub fn run(explicit: Vec<PathBuf>) -> ExitCode {
                 }
                 if let Some(h) = hit {
                     let mut line = serde_json::json!({ "keyword": h.keyword, "erase": h.erase, "suffix": h.suffix });
+                    if let Some(e) = emoji_hit {
+                        line["emoji"] = e.into();
+                    }
                     let split = words.split(h.erase);
                     words.reset();
                     if bamboo {

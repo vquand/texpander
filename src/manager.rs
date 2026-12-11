@@ -1,6 +1,7 @@
 //! Snippet manager window (TEX-12): search the snippets, add, edit and delete them, and switch
-//! groups on and off. Every change re-reads the store file first and writes it at once, so a
-//! use counted by the picker in the meantime is never lost.
+//! groups on and off. The list can be sorted by keyword, by use count or by last use (TEX-27).
+//! Every change re-reads the store file first and writes it at once, so a use counted by the
+//! picker in the meantime is never lost.
 
 use crate::search;
 use crate::store::{Lang, Matching, Snippet, Store};
@@ -17,10 +18,22 @@ use gpui_component::{
 };
 use std::process::ExitCode;
 
+/// How the list is sorted (TEX-27).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sort {
+    Keyword,
+    /// Most used first.
+    Uses,
+    /// Most recently used first.
+    Last,
+}
+
+const SORT_CHOICES: [Sort; 3] = [Sort::Keyword, Sort::Uses, Sort::Last];
+
 /// Indices of the snippets whose keyword, name, group or content contains every query word, case
-/// and diacritics folded as in the picker, sorted by keyword. Disabled snippets are listed too:
+/// and diacritics folded as in the picker, sorted by `sort`. Disabled snippets are listed too:
 /// this is where they are switched back on.
-pub fn filter(query: &str, store: &Store) -> Vec<usize> {
+pub fn filter(query: &str, store: &Store, sort: Sort) -> Vec<usize> {
     let words: Vec<Vec<char>> = query.split_whitespace().map(search::prepare).collect();
     let mut hits: Vec<usize> = (0..store.snippets.len())
         .filter(|&i| {
@@ -29,7 +42,15 @@ pub fn filter(query: &str, store: &Store) -> Vec<usize> {
             words.iter().all(|w| search::contains(&hay, w))
         })
         .collect();
-    hits.sort_by(|&a, &b| store.snippets[a].keyword.to_lowercase().cmp(&store.snippets[b].keyword.to_lowercase()));
+    let by_keyword = |a: &Snippet, b: &Snippet| a.keyword.to_lowercase().cmp(&b.keyword.to_lowercase());
+    hits.sort_by(|&a, &b| {
+        let (a, b) = (&store.snippets[a], &store.snippets[b]);
+        match sort {
+            Sort::Keyword => by_keyword(a, b),
+            Sort::Uses => b.uses.cmp(&a.uses).then(b.last_used.cmp(&a.last_used)).then(by_keyword(a, b)),
+            Sort::Last => b.last_used.cmp(&a.last_used).then(b.uses.cmp(&a.uses)).then(by_keyword(a, b)),
+        }
+    });
     hits
 }
 
@@ -44,6 +65,7 @@ struct Manager {
     store: Store,
     search: Entity<InputState>,
     hits: Vec<usize>,
+    sort: Sort,
     /// Keyword of the snippet in the form, as it is in the store; `None` for a new snippet.
     editing: Option<String>,
     keyword: Entity<InputState>,
@@ -51,6 +73,8 @@ struct Manager {
     group: Entity<InputState>,
     content: Entity<TextareaState>,
     enabled: bool,
+    /// The content is HTML, inserted as rich text (TEX-24).
+    html: bool,
     /// Input source to switch to after inserting (TEX-16).
     switch_to: Option<Lang>,
     /// How the typed keyword expands, and whether case counts (TEX-19); `None`: the default.
@@ -82,12 +106,14 @@ impl Manager {
             store,
             search,
             hits: vec![],
+            sort: Sort::Keyword,
             editing: None,
             keyword,
             name,
             group,
             content,
             enabled: true,
+            html: false,
             switch_to: None,
             matching: None,
             case_sensitive: None,
@@ -99,7 +125,7 @@ impl Manager {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.hits = filter(&self.search.read(cx).value(), &self.store);
+        self.hits = filter(&self.search.read(cx).value(), &self.store, self.sort);
         cx.notify();
     }
 
@@ -123,6 +149,7 @@ impl Manager {
         let s = i.map(|i| self.store.snippets[i].clone()).unwrap_or_default();
         self.editing = i.map(|_| s.keyword.clone());
         self.enabled = s.enabled;
+        self.html = s.html;
         self.switch_to = s.switch_to;
         self.matching = s.matching;
         self.case_sensitive = s.case_sensitive;
@@ -143,6 +170,7 @@ impl Manager {
             group: self.group.read(cx).value().trim().to_string(),
             content: self.content.read(cx).value().to_string(),
             enabled: self.enabled,
+            html: self.html,
             switch_to: self.switch_to,
             matching: self.matching,
             case_sensitive: self.case_sensitive,
@@ -199,6 +227,11 @@ impl Render for Manager {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editing = self.editing.clone();
         let defaults = self.store.defaults;
+        let usage = editing
+            .as_deref()
+            .and_then(|k| self.store.find(k))
+            .map(|i| usage_line(&self.store.snippets[i]))
+            .unwrap_or_default();
         let rows = self.hits.iter().map(|&i| {
             let s = &self.store.snippets[i];
             let active = self.store.is_active(s);
@@ -213,6 +246,9 @@ impl Render for Manager {
                 .when(selected, |d| d.bg(rgb(0x2d3748)))
                 .when(!active, |d| d.text_color(rgb(0x718096)))
                 .child(div().w(px(100.)).flex_none().overflow_hidden().child(s.keyword.clone()))
+                .when(self.sort != Sort::Keyword, |d| {
+                    d.child(div().w(px(36.)).flex_none().text_color(rgb(0xa0aec0)).child(format!("{}×", s.uses)))
+                })
                 .child(div().flex_1().overflow_hidden().whitespace_nowrap().child(if s.name.is_empty() {
                     s.content.lines().next().unwrap_or("").chars().take(60).collect::<String>()
                 } else {
@@ -238,6 +274,19 @@ impl Render for Manager {
             .flex_col()
             .gap_2()
             .child(Input::new(&self.search))
+            .child(
+                div().flex().gap_2().child("Sort:").child(
+                    RadioGroup::horizontal("sort")
+                        .child(Radio::new("keyword").label("keyword"))
+                        .child(Radio::new("uses").label("most used"))
+                        .child(Radio::new("last").label("last used"))
+                        .selected_index(Some(SORT_CHOICES.iter().position(|&c| c == self.sort).unwrap_or(0)))
+                        .on_click(cx.listener(|this, i: &usize, _, cx| {
+                            this.sort = SORT_CHOICES[*i];
+                            this.refresh(cx);
+                        })),
+                ),
+            )
             .child(div().id("list").flex_1().overflow_y_scroll().flex().flex_col().children(rows))
             .when(!self.store.groups.is_empty(), |d| {
                 d.child(div().text_color(rgb(0x90cdf4)).child("Groups"))
@@ -257,12 +306,24 @@ impl Render for Manager {
             .child(Input::new(&self.name))
             .child(Input::new(&self.group))
             .child(div().flex_1().child(Textarea::new(&self.content).h_full()))
-            .child(Switch::new("enabled").checked(self.enabled).label("Enabled").on_click(cx.listener(
-                |this, on: &bool, _, cx| {
-                    this.enabled = *on;
-                    cx.notify();
-                },
-            )))
+            .child(
+                div()
+                    .flex()
+                    .gap_4()
+                    .child(Switch::new("enabled").checked(self.enabled).label("Enabled").on_click(cx.listener(
+                        |this, on: &bool, _, cx| {
+                            this.enabled = *on;
+                            cx.notify();
+                        },
+                    )))
+                    .child(Switch::new("html").checked(self.html).label("Rich text (the text is HTML)").on_click(
+                        cx.listener(|this, on: &bool, _, cx| {
+                            this.html = *on;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(div().text_color(rgb(0xa0aec0)).child(usage)),
+            )
             .child(
                 div().flex().gap_3().child("After inserting:").child(
                     RadioGroup::horizontal("switch-to")
@@ -335,6 +396,18 @@ impl Render for Manager {
     }
 }
 
+/// "Used 3 times, last 2026-12-11 14:05" for the form.
+fn usage_line(s: &Snippet) -> String {
+    let times = if s.uses == 1 { "once".to_string() } else { format!("{} times", s.uses) };
+    match s.last_used {
+        None => "Never used".into(),
+        Some(t) => format!(
+            "Used {times}, last {}",
+            t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M")
+        ),
+    }
+}
+
 pub fn run() -> ExitCode {
     let store = match Store::load() {
         Ok(s) => s,
@@ -379,9 +452,33 @@ mod tests {
             snippets: vec![s(";zz", "Home", "Personal"), s(";aa", "Work home", ""), s(";mm", "Địa chỉ", "")],
             ..Default::default()
         };
-        assert_eq!(filter("", &st), vec![1, 2, 0]);
-        assert_eq!(filter("home", &st), vec![1, 0]); // disabled snippets still listed
-        assert_eq!(filter("home personal", &st), vec![0]);
-        assert_eq!(filter("dia chi", &st), vec![2]); // diacritics folded, as in the picker
+        let k = Sort::Keyword;
+        assert_eq!(filter("", &st, k), vec![1, 2, 0]);
+        assert_eq!(filter("home", &st, k), vec![1, 0]); // disabled snippets still listed
+        assert_eq!(filter("home personal", &st, k), vec![0]);
+        assert_eq!(filter("dia chi", &st, k), vec![2]); // diacritics folded, as in the picker
+    }
+
+    #[test]
+    fn filter_sorts_by_use() {
+        let s = |k: &str, uses: u32, last: Option<&str>| Snippet {
+            keyword: k.into(),
+            uses,
+            last_used: last.map(|t| t.parse().unwrap()),
+            ..Default::default()
+        };
+        let st = Store {
+            snippets: vec![
+                s(";a", 1, Some("2026-12-10T00:00:00Z")),
+                s(";b", 5, Some("2026-12-01T00:00:00Z")),
+                s(";c", 0, None),
+                s(";d", 5, Some("2026-12-05T00:00:00Z")),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(filter("", &st, Sort::Uses), vec![3, 1, 0, 2]);
+        assert_eq!(filter("", &st, Sort::Last), vec![0, 3, 1, 2]);
+        assert_eq!(usage_line(&st.snippets[2]), "Never used");
+        assert!(usage_line(&st.snippets[1]).starts_with("Used 5 times, last 2026-1"));
     }
 }
