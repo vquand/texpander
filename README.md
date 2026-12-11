@@ -35,7 +35,7 @@ put back: an image on the clipboard is lost when you insert a snippet.
   `$XDG_RUNTIME_DIR/texpander/input-source` and the picker reads it. A source counts as `vi`
   when it is ibus-bamboo, ibus-unikey, an m17n Vietnamese engine or the `vn` keyboard layout,
   and as `en` for the us, gb, au, nz, ie and za layouts. Any other source shows its short name.
-- **Search ignores diacritics you leave out**: `dia chi` finds `địa chỉ`, and `đ` matches `d`.
+- **Search ignores diacritics you leave out**: `dia chi` finds `địa chỉ`, and `d` finds `đ`.
   Marks you do type still count, so `chó` does not find `chỏ`.
 - **Switch after inserting**: a snippet can switch to English or Vietnamese once it is pasted,
   for example to start typing Vietnamese after an English greeting. Set it in the snippet

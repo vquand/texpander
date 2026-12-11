@@ -47,7 +47,10 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         },
-        ["add", keyword, content, rest @ ..] if rest.len() <= 2 => add(keyword, content, rest, None),
+        // `add --switch vi ;k` with the content left out must not save a snippet called "--switch".
+        ["add", keyword, content, rest @ ..] if rest.len() <= 2 && *keyword != "--switch" => {
+            add(keyword, content, rest, None)
+        }
         ["rm", keyword] => remove(keyword),
         ["import", "beeftext", file] => import_beeftext(file),
         ["-h" | "--help" | "help"] => {
