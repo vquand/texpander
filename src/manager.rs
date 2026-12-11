@@ -3,7 +3,7 @@
 //! use counted by the picker in the meantime is never lost.
 
 use crate::search;
-use crate::store::{Lang, Snippet, Store};
+use crate::store::{Lang, Matching, Snippet, Store};
 use gpui::{
     App, Bounds, Context, Entity, Render, SharedString, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
     size,
@@ -35,6 +35,10 @@ pub fn filter(query: &str, store: &Store) -> Vec<usize> {
 
 /// The "After inserting" choices, in the order the form shows them.
 const SWITCH_CHOICES: [Option<Lang>; 3] = [None, Some(Lang::En), Some(Lang::Vi)];
+/// The "Typed keyword" choices (TEX-19): the default, strict, loose.
+const MATCH_CHOICES: [Option<Matching>; 3] = [None, Some(Matching::Strict), Some(Matching::Loose)];
+/// The "Case" choices: the default, must match, any case.
+const CASE_CHOICES: [Option<bool>; 3] = [None, Some(true), Some(false)];
 
 struct Manager {
     store: Store,
@@ -49,6 +53,9 @@ struct Manager {
     enabled: bool,
     /// Input source to switch to after inserting (TEX-16).
     switch_to: Option<Lang>,
+    /// How the typed keyword expands, and whether case counts (TEX-19); `None`: the default.
+    matching: Option<Matching>,
+    case_sensitive: Option<bool>,
     status: SharedString,
     /// Delete was clicked once; the next click deletes. Any other action disarms it.
     delete_armed: bool,
@@ -82,6 +89,8 @@ impl Manager {
             content,
             enabled: true,
             switch_to: None,
+            matching: None,
+            case_sensitive: None,
             status: "".into(),
             delete_armed: false,
         };
@@ -115,6 +124,8 @@ impl Manager {
         self.editing = i.map(|_| s.keyword.clone());
         self.enabled = s.enabled;
         self.switch_to = s.switch_to;
+        self.matching = s.matching;
+        self.case_sensitive = s.case_sensitive;
         self.keyword.update(cx, |f, cx| f.set_value(s.keyword, window, cx));
         self.name.update(cx, |f, cx| f.set_value(s.name, window, cx));
         self.group.update(cx, |f, cx| f.set_value(s.group, window, cx));
@@ -133,6 +144,8 @@ impl Manager {
             content: self.content.read(cx).value().to_string(),
             enabled: self.enabled,
             switch_to: self.switch_to,
+            matching: self.matching,
+            case_sensitive: self.case_sensitive,
             ..Default::default()
         };
         let keyword = snippet.keyword.clone();
@@ -185,6 +198,7 @@ impl Manager {
 impl Render for Manager {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editing = self.editing.clone();
+        let defaults = self.store.defaults;
         let rows = self.hits.iter().map(|&i| {
             let s = &self.store.snippets[i];
             let active = self.store.is_active(s);
@@ -258,6 +272,35 @@ impl Render for Manager {
                         .selected_index(Some(SWITCH_CHOICES.iter().position(|&c| c == self.switch_to).unwrap_or(0)))
                         .on_click(cx.listener(|this, i: &usize, _, cx| {
                             this.switch_to = SWITCH_CHOICES[*i];
+                            cx.notify();
+                        })),
+                ),
+            )
+            .child(
+                div().flex().gap_3().child("Typed keyword:").child(
+                    RadioGroup::horizontal("matching")
+                        .child(Radio::new("default").label(format!("default ({})", defaults.matching.as_str())))
+                        .child(Radio::new("strict").label("strict: after a space or punctuation"))
+                        .child(Radio::new("loose").label("loose: at once"))
+                        .selected_index(Some(MATCH_CHOICES.iter().position(|&c| c == self.matching).unwrap_or(0)))
+                        .on_click(cx.listener(|this, i: &usize, _, cx| {
+                            this.matching = MATCH_CHOICES[*i];
+                            cx.notify();
+                        })),
+                ),
+            )
+            .child(
+                div().flex().gap_3().child("Case:").child(
+                    RadioGroup::horizontal("case")
+                        .child(Radio::new("default").label(format!(
+                            "default ({})",
+                            if defaults.case_sensitive { "must match" } else { "any case" }
+                        )))
+                        .child(Radio::new("sensitive").label("must match"))
+                        .child(Radio::new("insensitive").label("any case"))
+                        .selected_index(Some(CASE_CHOICES.iter().position(|&c| c == self.case_sensitive).unwrap_or(0)))
+                        .on_click(cx.listener(|this, i: &usize, _, cx| {
+                            this.case_sensitive = CASE_CHOICES[*i];
                             cx.notify();
                         })),
                 ),

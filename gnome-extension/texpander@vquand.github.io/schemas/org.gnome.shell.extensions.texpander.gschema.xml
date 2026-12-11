@@ -28,5 +28,14 @@
       <default>400</default>
       <summary>Wait after pasting before the old clipboard is put back, in milliseconds</summary>
     </key>
+    <key name="auto-expand" type="b">
+      <default>false</default>
+      <summary>Expand snippets when their keyword is typed</summary>
+      <description>Runs "texpander watch", which reads the keyboard from /dev/input and needs the input group or a udev rule (see the README).</description>
+    </key>
+    <key name="auto-expand-excluded-wm-classes" type="as">
+      <default>['org.keepassxc.KeePassXC', 'KeePassXC', '1Password', 'Bitwarden']</default>
+      <summary>Window classes where typed keywords never expand</summary>
+    </key>
   </schema>
 </schemalist>

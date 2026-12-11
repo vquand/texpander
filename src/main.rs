@@ -7,60 +7,79 @@
 //!   because a Wayland client loses its clipboard offer when it exits.
 //! - `texpander manage`: open the snippet manager window.
 //! - `texpander list`: print the store as JSON.
-//! - `texpander add [--switch en|vi] <keyword> <content> [name] [group]`: add a snippet;
-//!   `--switch` switches the input source to English or Vietnamese after it is inserted.
+//! - `texpander add [options] <keyword> <content> [name] [group]`: add a snippet. Options:
+//!   `--switch en|vi` switches the input source after it is inserted; `--match strict|loose` and
+//!   `--case sensitive|insensitive` set how its typed keyword expands.
 //! - `texpander rm <keyword>`: remove a snippet.
+//! - `texpander defaults [--match strict|loose] [--case sensitive|insensitive]`: show or set how
+//!   typed keywords expand for snippets that don't say.
 //! - `texpander import beeftext <file>`: add Beeftext combos and groups.
+//! - `texpander watch [--device <path>]...`: the typed-keyword watcher the extension runs.
+//! - `texpander expand [--json] <keyword>`: expand one snippet, the clipboard on stdin; opens
+//!   the picker only to ask its `#{input:…}` prompts.
 
 mod beeftext;
+mod evdev;
 mod input_source;
 mod manager;
 mod picker;
 mod search;
 mod store;
+mod typed;
 mod vars;
+mod watch;
 
+use std::collections::HashMap;
+use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
-use store::{Lang, Snippet, Store};
+use store::{Lang, Matching, Snippet, Store};
 
 const USAGE: &str = "usage:
   texpander [pick] [--json]                      open the picker, print the chosen snippet
   texpander manage                               open the snippet manager
   texpander list                                 print all snippets as JSON
-  texpander add [--switch en|vi] <keyword> <content> [name] [group]
-                                                 --switch: input source to use after inserting
+  texpander add [options] <keyword> <content> [name] [group]
+      --switch en|vi                             input source to use after inserting
+      --match strict|loose                       typed keyword expands after a space or
+                                                 punctuation (strict) or at once (loose)
+      --case sensitive|insensitive               typed keyword must match case, or not
   texpander rm <keyword>
-  texpander import beeftext <file>               add combos from a Beeftext JSON file";
+  texpander defaults [--match strict|loose] [--case sensitive|insensitive]
+                                                 show or set what snippets use by default
+  texpander import beeftext <file>               add combos from a Beeftext JSON file
+  texpander watch [--device <path>]...           watch typed keywords (the extension runs it)
+  texpander expand [--json] <keyword>            expand a snippet, clipboard text on stdin";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
-        [] | ["pick"] => return picker::run(picker::Output::Text),
-        ["pick", "--json"] | ["--json"] => return picker::run(picker::Output::Json),
+        [] | ["pick"] => return picker::run(picker::Output::Text, None),
+        ["pick", "--json"] | ["--json"] => return picker::run(picker::Output::Json, None),
         ["manage"] => return manager::run(),
         ["list"] => Store::load().map_err(with_path).map(|s| println!("{}", serde_json::to_string_pretty(&s).unwrap())),
-        ["add", "--switch", lang, keyword, content, rest @ ..] if rest.len() <= 2 => match Lang::parse(lang) {
-            Some(lang) => add(keyword, content, rest, Some(lang)),
-            None => {
-                eprintln!("texpander: --switch takes en or vi, not {lang:?}");
-                return ExitCode::from(2);
-            }
+        ["add", rest @ ..] => match parse_add(rest) {
+            Ok((snippet, rest)) if (2..=4).contains(&rest.len()) => add(snippet),
+            Ok(_) => return usage(),
+            Err(e) => return bad_option(&e),
         },
-        // `add --switch vi ;k` with the content left out must not save a snippet called "--switch".
-        ["add", keyword, content, rest @ ..] if rest.len() <= 2 && *keyword != "--switch" => {
-            add(keyword, content, rest, None)
+        ["defaults", rest @ ..] => match parse_options(rest) {
+            Ok((o, [])) if o.switch_to.is_none() => defaults(o),
+            Ok(_) => return usage(),
+            Err(e) => return bad_option(&e),
+        },
+        ["watch", rest @ ..] if rest.chunks(2).all(|c| matches!(c, ["--device", _])) => {
+            return watch::run(rest.chunks(2).map(|c| c[1].into()).collect());
         }
+        ["expand", keyword] => return expand(keyword, picker::Output::Text),
+        ["expand", "--json", keyword] => return expand(keyword, picker::Output::Json),
         ["rm", keyword] => remove(keyword),
         ["import", "beeftext", file] => import_beeftext(file),
         ["-h" | "--help" | "help"] => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
-        _ => {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
-        }
+        _ => return usage(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -75,17 +94,110 @@ fn with_path(e: std::io::Error) -> std::io::Error {
     std::io::Error::new(e.kind(), format!("{}: {e}", store::path().display()))
 }
 
-fn add(keyword: &str, content: &str, rest: &[&str], switch_to: Option<Lang>) -> std::io::Result<()> {
-    let mut store = Store::load().map_err(with_path)?;
-    store.add(Snippet {
-        keyword: keyword.into(),
-        content: content.into(),
-        name: rest.first().copied().unwrap_or_default().into(),
-        group: rest.get(1).copied().unwrap_or_default().into(),
-        switch_to,
+fn usage() -> ExitCode {
+    eprintln!("{USAGE}");
+    ExitCode::from(2)
+}
+
+fn bad_option(e: &str) -> ExitCode {
+    eprintln!("texpander: {e}");
+    ExitCode::from(2)
+}
+
+/// Options before the arguments of `add` and `defaults`.
+#[derive(Debug, Default, PartialEq)]
+struct Options {
+    switch_to: Option<Lang>,
+    matching: Option<Matching>,
+    case_sensitive: Option<bool>,
+}
+
+/// Read leading `--switch`, `--match` and `--case` options; the rest are the arguments.
+fn parse_options<'a, 'b>(mut args: &'a [&'b str]) -> Result<(Options, &'a [&'b str]), String> {
+    let mut o = Options::default();
+    while let [flag @ ("--switch" | "--match" | "--case"), rest @ ..] = args {
+        let Some((value, rest)) = rest.split_first() else { return Err(format!("{flag} needs a value")) };
+        match *flag {
+            "--switch" => {
+                o.switch_to = Some(Lang::parse(value).ok_or(format!("--switch takes en or vi, not {value:?}"))?)
+            }
+            "--match" => {
+                o.matching =
+                    Some(Matching::parse(value).ok_or(format!("--match takes strict or loose, not {value:?}"))?)
+            }
+            _ => {
+                o.case_sensitive = Some(match *value {
+                    "sensitive" => true,
+                    "insensitive" => false,
+                    _ => return Err(format!("--case takes sensitive or insensitive, not {value:?}")),
+                })
+            }
+        }
+        args = rest;
+    }
+    // `add --switch vi ;k` with the content left out must not save a snippet called "--switch".
+    if let Some(a) = args.first().filter(|a| a.starts_with("--")) {
+        return Err(format!("unknown option {a}"));
+    }
+    Ok((o, args))
+}
+
+/// The snippet `add` describes and its positional arguments.
+fn parse_add<'a, 'b>(args: &'a [&'b str]) -> Result<(Snippet, &'a [&'b str]), String> {
+    let (o, rest) = parse_options(args)?;
+    let snippet = Snippet {
+        keyword: rest.first().copied().unwrap_or_default().into(),
+        content: rest.get(1).copied().unwrap_or_default().into(),
+        name: rest.get(2).copied().unwrap_or_default().into(),
+        group: rest.get(3).copied().unwrap_or_default().into(),
+        switch_to: o.switch_to,
+        matching: o.matching,
+        case_sensitive: o.case_sensitive,
         ..Default::default()
-    })?;
+    };
+    Ok((snippet, rest))
+}
+
+fn add(snippet: Snippet) -> std::io::Result<()> {
+    let mut store = Store::load().map_err(with_path)?;
+    store.add(snippet)?;
     store.save().map_err(with_path)
+}
+
+fn defaults(o: Options) -> std::io::Result<()> {
+    let mut store = Store::load().map_err(with_path)?;
+    if o.matching.is_some() || o.case_sensitive.is_some() {
+        store.defaults.matching = o.matching.unwrap_or(store.defaults.matching);
+        store.defaults.case_sensitive = o.case_sensitive.unwrap_or(store.defaults.case_sensitive);
+        store.save().map_err(with_path)?;
+    }
+    let d = store.defaults;
+    println!("--match {} --case {}", d.matching.as_str(), if d.case_sensitive { "sensitive" } else { "insensitive" });
+    Ok(())
+}
+
+/// Expand the active snippet `keyword`, for a typed keyword. The clipboard text comes on stdin.
+/// Exit 1 with no output when there is no such snippet or its prompts are cancelled.
+fn expand(keyword: &str, output: picker::Output) -> ExitCode {
+    let store = match Store::load() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("texpander: {}: {e}", store::path().display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(i) = store.find(keyword).filter(|&i| store.is_active(&store.snippets[i])) else {
+        return ExitCode::FAILURE; // removed or switched off since it was typed
+    };
+    let mut clipboard = String::new();
+    if !std::io::stdin().is_terminal() && std::io::stdin().read_to_string(&mut clipboard).is_err() {
+        clipboard.clear(); // not UTF-8: #{clipboard} inserts nothing
+    }
+    if !vars::prompts(&store.snippets[i].content, &store).is_empty() {
+        return picker::run(output, Some(picker::Prompt { snippet: i, clipboard }));
+    }
+    picker::deliver(&store, i, &HashMap::new(), clipboard, output);
+    ExitCode::SUCCESS
 }
 
 fn remove(keyword: &str) -> std::io::Result<()> {
@@ -109,4 +221,27 @@ fn import_beeftext(file: &str) -> std::io::Result<()> {
         println!("skipped {} combos with no keyword or no text", r.invalid);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_options_come_first_in_any_order() {
+        let (s, rest) =
+            parse_add(&["--case", "insensitive", "--switch", "vi", "--match", "loose", ";a", "A", "n"]).unwrap();
+        assert_eq!(rest, &[";a", "A", "n"]);
+        assert_eq!((s.keyword.as_str(), s.content.as_str(), s.name.as_str()), (";a", "A", "n"));
+        assert_eq!((s.switch_to, s.matching, s.case_sensitive), (Some(Lang::Vi), Some(Matching::Loose), Some(false)));
+        let (s, rest) = parse_add(&[";a", "--match"]).unwrap();
+        assert_eq!((rest.len(), s.content.as_str()), (2, "--match"), "options only come first");
+        assert!(parse_add(&["--switch", "fr", ";a", "A"]).is_err());
+        assert!(parse_add(&["--match", "fuzzy", ";a", "A"]).is_err());
+        assert!(parse_add(&["--case"]).is_err());
+        assert!(parse_add(&["--switch", "vi", "--bogus", ";a"]).is_err());
+        assert!(parse_add(&["--switch", "vi", "--", "x"]).is_err());
+        let (o, rest) = parse_options(&["--match", "strict"]).unwrap();
+        assert_eq!((o.matching, rest.len()), (Some(Matching::Strict), 0));
+    }
 }
