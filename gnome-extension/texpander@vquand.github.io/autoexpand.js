@@ -3,7 +3,8 @@
 //
 // `texpander watch` reads the keyboard and prints one JSON line per typed keyword:
 // {"keyword": ";sig", "erase": 5, "suffix": " "}, with "bamboo": {"direct": 1, "ime": "sig "}
-// added under Bamboo. The extension tells it on stdin whether the focused window may expand
+// added under Bamboo, and {"typed": true} for the first key pressed after a keyword. The
+// extension tells it on stdin whether the focused window may expand
 // ("on", "vi" under Bamboo, or "off") and when focus moves ("reset").
 
 /** At most this many characters are erased, so a bad line can't wipe a document. */
@@ -37,6 +38,18 @@ export function parseRequest(line) {
         bamboo = {direct: b.direct, ime: b.ime};
     }
     return {keyword: v.keyword, erase: v.erase, suffix, bamboo};
+}
+
+/**
+ * Whether a line from `texpander watch` says a key was pressed after the last keyword.
+ * @param {string} line
+ */
+export function isKeyAfter(line) {
+    try {
+        return JSON.parse(line)?.typed === true;
+    } catch {
+        return false;
+    }
 }
 
 /**

@@ -14,7 +14,9 @@
 //!   extension erases that many characters and pastes the snippet followed by `suffix`. Under
 //!   `vi` it adds `"bamboo": {"direct": 1, "ime": "sig "}`: of those characters, how many went
 //!   straight to the app and which went through Bamboo (see `bamboo.rs`). A keyword Bamboo is
-//!   composing together with letters typed before it is not reported.
+//!   composing together with letters typed before it is not reported. Then the first key pressed
+//!   after a keyword gives `{"typed": true}` (no more than that), so the extension can leave a
+//!   keyword alone when a key came in before it erased it.
 //!
 //! Exit code 2: no input device could be read, with the reason on stderr.
 
@@ -105,6 +107,7 @@ pub fn run(explicit: Vec<PathBuf>) -> ExitCode {
     let mut words = Words::default();
     let mut active = false;
     let mut bamboo = false;
+    let mut after_hit = false;
     let mut rules = Rules { path: store::path(), modified: None, rules: vec![], broken: false };
     let mut out = io::stdout().lock();
     loop {
@@ -138,6 +141,11 @@ pub fn run(explicit: Vec<PathBuf>) -> ExitCode {
                     _ => matcher.feed(t, &[]),
                 };
                 words.feed(t);
+                if std::mem::take(&mut after_hit)
+                    && writeln!(out, "{}", serde_json::json!({ "typed": true })).and_then(|_| out.flush()).is_err()
+                {
+                    return ExitCode::SUCCESS;
+                }
                 if let Some(h) = hit {
                     let mut line = serde_json::json!({ "keyword": h.keyword, "erase": h.erase, "suffix": h.suffix });
                     let split = words.split(h.erase);
@@ -149,6 +157,7 @@ pub fn run(explicit: Vec<PathBuf>) -> ExitCode {
                     if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
                         return ExitCode::SUCCESS; // the extension is gone
                     }
+                    after_hit = true;
                 }
             }
         }

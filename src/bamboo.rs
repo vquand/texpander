@@ -63,7 +63,7 @@ impl Words {
                 }
                 let ime = if c.is_ascii_alphabetic() {
                     if !self.open {
-                        self.word += 1;
+                        self.word = self.word.wrapping_add(1);
                         self.open = true;
                     }
                     true

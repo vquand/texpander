@@ -120,9 +120,10 @@ It works without switching the input source. When it can't match Bamboo's text t
 leaves the keyword as typed and logs a warning (without what you typed). That happens when:
 
 - a loose keyword starts inside a longer word (`tomw`: Bamboo composes `tơm` as one word);
-- a keyword's word was fixed with Backspace in one of Bamboo's backspace modes, or Bamboo
+- a keyword's word was fixed with Backspace after Bamboo had committed part of it, or Bamboo
   replaced text in a way the extension does not follow;
-- you keep typing within half a second of the keyword.
+- you press another key before the keyword is erased (Bamboo can take up to half a second to
+  catch up), so that key is never erased in the keyword's place.
 
 Only ibus-bamboo is followed (Telex; other Vietnamese input methods still pause it). If you
 switch input sources with a Shift-only shortcut, the Shift tap could switch it; GNOME's default is

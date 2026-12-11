@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {MAX_ERASE, expandMode, parseRequest, withSuffix} from '../texpander@vquand.github.io/autoexpand.js';
+import {MAX_ERASE, expandMode, isKeyAfter, parseRequest, withSuffix} from '../texpander@vquand.github.io/autoexpand.js';
 
 test('watcher lines become requests, anything else is ignored', () => {
     assert.deepEqual(parseRequest('{"keyword":";sig","erase":5,"suffix":" "}'),
@@ -16,6 +16,13 @@ test('watcher lines become requests, anything else is ignored', () => {
         '{"keyword":"a","erase":1,"bamboo":null}', '{"keyword":"a","erase":2,"bamboo":{"direct":0,"ime":"a"}}',
         '{"keyword":"a","erase":1,"bamboo":{"direct":-1,"ime":"aa"}}', '{"keyword":"a","erase":1,"bamboo":{"direct":1}}'])
         assert.equal(parseRequest(bad), null, bad);
+});
+
+test('a key pressed after a keyword is told apart from a keyword', () => {
+    assert.equal(isKeyAfter('{"typed":true}'), true);
+    for (const other of ['{"keyword":";sig","erase":5}', '{"typed":false}', 'null', 'nope', ''])
+        assert.equal(isKeyAfter(other), false, other);
+    assert.equal(parseRequest('{"typed":true}'), null);
 });
 
 test('auto-expand needs a normal desktop, a window, English input or Bamboo, and no exclusion', () => {

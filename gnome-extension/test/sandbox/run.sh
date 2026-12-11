@@ -509,6 +509,12 @@ wait_for 5 ends "$S8" "d Best regards, " || fail "Backspace under Bamboo not fol
 wait_for 3 clip_is OLD
 ok "Backspace under Bamboo: ';sx', Backspace, 'ig ' expanded"
 
+# A key that reaches the app before the keyword is erased must not be erased in its place: the
+# watcher hears '1' right after the keyword, so the keyword is left as typed.
+vtyped "g ;sig 1"
+still "$S8" "g ;sig 1" || fail "a key typed right after a keyword under Bamboo was touched: $(cat "$S8")"
+ok "a key pressed before the erase: the keyword is left as typed, the key kept"
+
 sb SetInputSource "'Bamboo::Bs'"
 wait_for 3 input_is Bamboo::Bs || fail "could not switch to the Bamboo stand-in's surrounding-text mode"
 sleep 0.5

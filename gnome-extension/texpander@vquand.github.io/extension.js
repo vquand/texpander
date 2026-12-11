@@ -37,7 +37,7 @@ import * as Keyboard from 'resource:///org/gnome/shell/ui/status/keyboard.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-import {expandMode, parseRequest, withSuffix} from './autoexpand.js';
+import {expandMode, isKeyAfter, parseRequest, withSuffix} from './autoexpand.js';
 import {ImeTail, findErase} from './bamboo.js';
 import {clipboardEnv, pasteChord, parsePickOutput} from './insert.js';
 import {findSource, isBamboo, sourceLabel, sourceLang} from './inputsource.js';
@@ -114,6 +114,8 @@ export default class TexpanderExtension extends Extension {
         this._stateIdle = 0;
         this._ime = new ImeTail();
         this._imeContext = null;
+        /** A key was pressed after the keyword being expanded. */
+        this._keyAfterHit = false;
         this._settings.connectObject(
             'changed::auto-expand', () => this._syncWatch(),
             'changed::auto-expand-vietnamese', () => this._sendState(),
@@ -188,12 +190,17 @@ export default class TexpanderExtension extends Extension {
         if (mode === null || (mode === 'vi') !== (req.bamboo !== null))
             return;
         this._busy = true;
+        this._keyAfterHit = false;
+        // Under Bamboo the count is taken a little later, after Bamboo has caught up. A key the
+        // app gets straight from Bamboo meanwhile is not in what is followed, so the count would
+        // erase it in place of the keyword: then the keyword is left as typed.
+        const stop = req.bamboo ? () => this._keyAfterHit : () => false;
         try {
             let erase = req.erase;
             if (req.bamboo) {
-                erase = await this._eraseUnderBamboo(req.bamboo);
+                erase = await this._eraseUnderBamboo(req.bamboo, stop);
                 if (erase === null) {
-                    console.warn('texpander: a keyword typed under Bamboo was left as typed: what Bamboo sent did not match it');
+                    console.warn('texpander: a keyword typed under Bamboo was left as typed: what Bamboo sent did not match it, or a key came after it');
                     return;
                 }
             }
@@ -202,7 +209,7 @@ export default class TexpanderExtension extends Extension {
             // The clipboard goes on stdin, which has no size limit.
             const out = await this._runTexpander(['expand', '--json', req.keyword], null, saved ?? '');
             if (out !== null)
-                await this._insert(target, saved, withSuffix(parsePickOutput(out), req.suffix), erase);
+                await this._insert(target, saved, withSuffix(parsePickOutput(out), req.suffix), erase, stop);
         } finally {
             this._busy = false;
             this._ime?.clear(); // what it held was erased, or is no longer at the cursor
@@ -216,9 +223,12 @@ export default class TexpanderExtension extends Extension {
      * the keyword is then erased with BackSpace like typed text.
      * @param {{direct: number, ime: string}} b the keyword's characters that went straight to
      *   the app (a count) and the ones that went through Bamboo
+     * @param {() => boolean} stop true once a key was pressed after the keyword
      */
-    async _eraseUnderBamboo({direct, ime}) {
+    async _eraseUnderBamboo({direct, ime}, stop) {
         let found = await this._settleIme(() => findErase(this._ime.text, this._ime.preedit, ime));
+        if (stop())
+            return null;
         if (found?.preedit > 0 && this._keyboard) {
             this._chord(['Shift_L']);
             found = await this._settleIme(() => this._ime.preedit === '' ? findErase(this._ime.text, '', ime) : null);
@@ -283,12 +293,18 @@ export default class TexpanderExtension extends Extension {
     /**
      * Paste `text` into `target` once it has focus again: erase `erase` characters first, press
      * Left for #{cursor}, switch the input source if asked, then put the user's clipboard back.
+     * When `stop` says so just before erasing, nothing is erased or pasted.
      */
-    async _insert(target, saved, {text, cursorBack, switchTo}, erase) {
+    async _insert(target, saved, {text, cursorBack, switchTo}, erase, stop = () => false) {
         if (text === '')
             return;
         setClipboardText(text);
         await this._waitForFocus(target);
+        if (stop()) {
+            if (saved !== null)
+                setClipboardText(saved); // nothing was pasted, so it can go back at once
+            return;
+        }
         // Erase at once: a key the user types meanwhile would be erased instead of the keyword.
         for (let i = 0; i < erase; i++)
             this._chord(['BackSpace']);
@@ -350,6 +366,10 @@ export default class TexpanderExtension extends Extension {
         this._watch = {proc, cancel, stdin: proc.get_stdin_pipe()};
         this._watchState = null;
         this._readLines(proc.get_stdout_pipe(), cancel, line => {
+            if (isKeyAfter(line)) {
+                this._keyAfterHit = true;
+                return;
+            }
             const req = parseRequest(line);
             if (req)
                 this._expand(req).catch(logError);
