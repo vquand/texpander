@@ -19,7 +19,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-import {pasteChord, parsePickOutput} from './insert.js';
+import {clipboardEnv, pasteChord, parsePickOutput} from './insert.js';
 
 const BUS_NAME = 'io.github.vquand.Texpander';
 const OBJECT_PATH = '/io/github/vquand/Texpander';
@@ -98,8 +98,13 @@ export default class TexpanderExtension extends Extension {
             await sleep(this._settings.get_int('paste-delay-ms'));
             const wmClass = global.display.focus_window?.get_wm_class() ?? null;
             this._chord(pasteChord(wmClass, this._settings.get_strv('terminal-wm-classes')));
-            for (let i = 0; i < cursorBack; i++)
-                this._chord(['Left']);
+            if (cursorBack > 0) {
+                // Apps paste asynchronously (they fetch the clipboard after the key event), so
+                // Left presses sent at once can land before the text and put the cursor early.
+                await sleep(this._settings.get_int('cursor-delay-ms'));
+                for (let i = 0; i < cursorBack; i++)
+                    this._chord(['Left']);
+            }
 
             // The app reads the clipboard after the key event; restoring too soon would paste the
             // old text. Only text is restored: an image on the clipboard is lost (see README).
@@ -116,7 +121,13 @@ export default class TexpanderExtension extends Extension {
         const launcher = new Gio.SubprocessLauncher({
             flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
         });
-        launcher.setenv('TEXPANDER_CLIPBOARD', clipboard ?? '', true);
+        // Small clipboards go in the environment; a large one would overflow it (E2BIG) and the
+        // picker would not start, so then the picker reads the clipboard itself.
+        const env = clipboardEnv(clipboard);
+        if (env === null)
+            launcher.unsetenv('TEXPANDER_CLIPBOARD');
+        else
+            launcher.setenv('TEXPANDER_CLIPBOARD', env, true);
         const proc = launcher.spawnv([this._settings.get_string('texpander-path'), 'pick', '--json']);
         const [stdout, stderr] = await new Promise((resolve, reject) => {
             proc.communicate_utf8_async(null, null, (p, res) => {

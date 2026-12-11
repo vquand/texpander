@@ -18,6 +18,11 @@
       <default>60</default>
       <summary>Wait after focus returns before pasting, in milliseconds</summary>
     </key>
+    <key name="cursor-delay-ms" type="i">
+      <range min="0" max="2000"/>
+      <default>150</default>
+      <summary>Wait after pasting before moving the cursor to #{cursor}, in milliseconds</summary>
+    </key>
     <key name="restore-delay-ms" type="i">
       <range min="50" max="5000"/>
       <default>400</default>
