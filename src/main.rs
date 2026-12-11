@@ -104,10 +104,17 @@ fn main() -> ExitCode {
         ["import", "espanso", path] => import_espanso(path),
         ["stats"] => stats("uses"),
         ["stats", "--sort", by @ ("uses" | "last" | "keyword")] => stats(by),
-        ["settings", rest @ ..] => match parse_settings(rest, Settings::for_store(&store::path())) {
-            Ok(s) => settings(s, !rest.is_empty()),
-            Err(e) => return bad_option(&e),
-        },
+        ["settings", rest @ ..] => {
+            // Read strictly: a broken file is reported, never overwritten with defaults.
+            let path = settings::path_for(&store::path());
+            match Settings::load_from(&path) {
+                Err(e) => Err(std::io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
+                Ok(s) => match parse_settings(rest, s) {
+                    Ok(s) => settings(s, !rest.is_empty()),
+                    Err(e) => return bad_option(&e),
+                },
+            }
+        }
         ["backup"] => backup_now(),
         ["backups"] => list_backups(),
         ["restore", file] => restore(file),

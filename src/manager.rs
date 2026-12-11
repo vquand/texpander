@@ -1,6 +1,7 @@
 //! Snippet manager window (TEX-12): search the snippets, add, edit and delete them, and switch
-//! groups on and off. The list can be sorted by keyword, by use count or by last use (TEX-27). Every change re-reads the store file first and writes it at once, so a
-//! use counted by the picker in the meantime is never lost.
+//! groups on and off. The list can be sorted by keyword, by use count or by last use (TEX-27).
+//! Every change re-reads the store file first and writes it at once, so a use counted by the
+//! picker in the meantime is never lost.
 
 use crate::search;
 use crate::store::{Lang, Matching, Snippet, Store};

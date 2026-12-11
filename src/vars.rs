@@ -339,7 +339,8 @@ fn expand_var(name: &str, arg: Option<&str>, raw: &str, cx: &Context, depth: usi
         },
         ("upper" | "lower" | "trim", Some(inner)) => {
             let (n, a) = split_var(inner);
-            if depth >= MAX_DEPTH || !has_value(n, a) {
+            // A #{shell:…} that is off is left as written, whatever is wrapped around it.
+            if depth >= MAX_DEPTH || !has_value(n, a) || (!cx.shell && chain_end(n, a) == "shell") {
                 return out.literal(raw);
             }
             let mut sub = Out::new(false);
@@ -353,6 +354,14 @@ fn expand_var(name: &str, arg: Option<&str>, raw: &str, cx: &Context, depth: usi
         }
         _ => out.literal(raw),
     }
+}
+
+/// The variable that `upper`, `lower` and `trim` wrap in the end: `shell` for `trim:upper:shell:x`.
+fn chain_end<'a>(mut name: &'a str, mut arg: Option<&'a str>) -> &'a str {
+    while let ("upper" | "lower" | "trim", Some(inner)) = (name, arg) {
+        (name, arg) = split_var(inner);
+    }
+    name
 }
 
 /// Whether `#{name:arg}` is a variable that gives text, which upper, lower and trim can change.
@@ -861,6 +870,8 @@ mod tests {
     fn shell_runs_only_when_switched_on() {
         let off = run_with("[#{shell:echo hi}]", false, false, &[]);
         assert_eq!(off.text, "[#{shell:echo hi}]");
+        let off = run_with("#{upper:trim:shell:echo hi}", false, false, &[]);
+        assert_eq!(off.text, "#{upper:trim:shell:echo hi}", "left as written, case and all");
         let on = run_with("[#{shell:printf 'a:b\\n\\n'}]", false, true, &[]);
         assert_eq!(on.text, "[a:b]", "output kept, trailing line breaks dropped");
         assert_eq!(run_with("#{upper:shell:echo hi}", false, true, &[]).text, "HI");

@@ -89,7 +89,10 @@ fn due_backup(store: &Path, s: &Settings, now: Timestamp) -> io::Result<Option<P
     if s.backup_every_hours == 0 {
         return Ok(None);
     }
-    let due = now - SignedDuration::from_hours(s.backup_every_hours.into());
+    // Hours so many that the time falls before the calendar starts: never due again.
+    let Ok(due) = now.checked_sub(SignedDuration::from_hours(s.backup_every_hours.into())) else {
+        return Ok(None);
+    };
     let newest = list(store)?.pop();
     let fresh =
         newest.is_some_and(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n > name_at(due).as_str()));
@@ -163,6 +166,8 @@ mod tests {
         assert!(all[1].ends_with("snippets-20261213T010000000Z.json"));
         let off = Settings { backup_every_hours: 0, ..Default::default() };
         assert_eq!(due_backup(&store, &off, t("2027-01-01T00:00:00Z")).unwrap(), None);
+        let huge = Settings { backup_every_hours: u32::MAX, ..Default::default() };
+        assert_eq!(due_backup(&store, &huge, t("2027-01-01T00:00:00Z")).unwrap(), None, "no panic");
         // Other files in the folder are never listed or deleted.
         fs::write(dir_for(&store).join("notes.txt"), "mine").unwrap();
         backup_at(&store, 1, t("2027-01-02T00:00:00Z")).unwrap();

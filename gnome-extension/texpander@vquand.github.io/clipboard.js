@@ -22,6 +22,12 @@ export function stopRichClipboard() {
     server = null;
 }
 
+/** Stop `proc` and wait until it is gone, so it can't take the clipboard after the caller does. */
+const stopAndWait = proc => new Promise(resolve => {
+    proc.force_exit();
+    proc.wait_async(null, () => resolve());
+});
+
 /**
  * Put `text` and its `html` on the clipboard as one offer, through `texpander clip-serve`.
  * @param {string} texpander the texpander binary
@@ -59,8 +65,10 @@ export async function setRichClipboard(texpander, text, html) {
             done(false); // it ended: either it never took the clipboard, or someone else has it
         });
         const ok = await ready;
-        if (!ok && server === proc)
-            stopRichClipboard();
+        if (!ok && server === proc) {
+            server = null;
+            await stopAndWait(proc);
+        }
         return ok;
     } catch (e) {
         console.warn(`texpander: could not offer rich text: ${e.message}`);
