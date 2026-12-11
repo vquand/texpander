@@ -42,6 +42,8 @@ struct Manager {
     content: Entity<TextareaState>,
     enabled: bool,
     status: SharedString,
+    /// Delete was clicked once; the next click deletes. Any other action disarms it.
+    delete_armed: bool,
 }
 
 impl Manager {
@@ -72,6 +74,7 @@ impl Manager {
             content,
             enabled: true,
             status: "".into(),
+            delete_armed: false,
         };
         this.refresh(cx);
         this
@@ -84,6 +87,7 @@ impl Manager {
 
     /// Re-read the store, apply `change` to it, and write it back.
     fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Store) -> std::io::Result<String>) {
+        self.delete_armed = false;
         let result = Store::load().and_then(|mut st| {
             let msg = change(&mut st)?;
             st.save()?;
@@ -107,6 +111,7 @@ impl Manager {
         self.content.update(cx, |f, cx| f.set_value(s.content, window, cx));
         self.keyword.update(cx, |f, cx| f.focus(window, cx));
         self.status = "".into();
+        self.delete_armed = false;
         cx.notify();
     }
 
@@ -142,6 +147,13 @@ impl Manager {
 
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(old) = self.editing.clone() else { return };
+        if !self.delete_armed {
+            // A delete can't be undone, so the first click only asks.
+            self.delete_armed = true;
+            self.status = format!("Click Delete again to remove {old} for good").into();
+            cx.notify();
+            return;
+        }
         self.change(cx, move |st| {
             st.remove(&old).ok_or_else(|| std::io::Error::other(format!("{old:?} was removed elsewhere")))?;
             Ok(format!("Deleted {old}"))
@@ -245,7 +257,7 @@ impl Render for Manager {
                         d.child(
                             Button::new("delete")
                                 .danger()
-                                .label("Delete")
+                                .label(if self.delete_armed { "Really delete?" } else { "Delete" })
                                 .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
                         )
                     }),
