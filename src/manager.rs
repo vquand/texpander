@@ -1,0 +1,295 @@
+//! Snippet manager window (TEX-12): search the snippets, add, edit and delete them, and switch
+//! groups on and off. Every change re-reads the store file first and writes it at once, so a
+//! use counted by the picker in the meantime is never lost.
+
+use crate::store::{Snippet, Store};
+use gpui::{
+    App, Bounds, Context, Entity, Render, SharedString, Window, WindowBounds, WindowOptions, div,
+    prelude::*, px, rgb, size,
+};
+use gpui_component::{
+    Root,
+    button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    switch::Switch,
+};
+use std::process::ExitCode;
+
+/// Indices of the snippets whose keyword, name, group or content contains every query word,
+/// sorted by keyword. Disabled snippets are listed too: this is where they are switched back on.
+pub fn filter(query: &str, store: &Store) -> Vec<usize> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let mut hits: Vec<usize> = (0..store.snippets.len())
+        .filter(|&i| {
+            let s = &store.snippets[i];
+            let hay = format!("{}\n{}\n{}\n{}", s.keyword, s.name, s.group, s.content).to_lowercase();
+            words.iter().all(|w| hay.contains(w.as_str()))
+        })
+        .collect();
+    hits.sort_by(|&a, &b| store.snippets[a].keyword.to_lowercase().cmp(&store.snippets[b].keyword.to_lowercase()));
+    hits
+}
+
+struct Manager {
+    store: Store,
+    search: Entity<InputState>,
+    hits: Vec<usize>,
+    /// Keyword of the snippet in the form, as it is in the store; `None` for a new snippet.
+    editing: Option<String>,
+    keyword: Entity<InputState>,
+    name: Entity<InputState>,
+    group: Entity<InputState>,
+    content: Entity<TextareaState>,
+    enabled: bool,
+    status: SharedString,
+}
+
+impl Manager {
+    fn new(store: Store, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search…"));
+        cx.subscribe_in(&search, window, |this, _, ev: &InputEvent, _, cx| {
+            if let InputEvent::Change = ev {
+                this.refresh(cx);
+            }
+        })
+        .detach();
+        let keyword = cx.new(|cx| InputState::new(window, cx).placeholder("Keyword, e.g. ;sig"));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name (optional)"));
+        let group = cx.new(|cx| InputState::new(window, cx).placeholder("Group (optional)"));
+        let content = cx.new(|cx| TextareaState::new(window, cx).placeholder("Snippet text. Variables: #{date} #{clipboard} #{cursor} #{input:Prompt} …"));
+        search.update(cx, |s, cx| s.focus(window, cx));
+        let mut this = Self {
+            store,
+            search,
+            hits: vec![],
+            editing: None,
+            keyword,
+            name,
+            group,
+            content,
+            enabled: true,
+            status: "".into(),
+        };
+        this.refresh(cx);
+        this
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.hits = filter(&self.search.read(cx).value(), &self.store);
+        cx.notify();
+    }
+
+    /// Re-read the store, apply `change` to it, and write it back.
+    fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Store) -> std::io::Result<String>) {
+        let result = Store::load().and_then(|mut st| {
+            let msg = change(&mut st)?;
+            st.save()?;
+            self.store = st;
+            Ok(msg)
+        });
+        self.status = match result {
+            Ok(msg) => msg.into(),
+            Err(e) => format!("Not saved: {e}").into(),
+        };
+        self.refresh(cx);
+    }
+
+    fn open(&mut self, i: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let s = i.map(|i| self.store.snippets[i].clone()).unwrap_or_default();
+        self.editing = i.map(|_| s.keyword.clone());
+        self.enabled = s.enabled;
+        self.keyword.update(cx, |f, cx| f.set_value(s.keyword, window, cx));
+        self.name.update(cx, |f, cx| f.set_value(s.name, window, cx));
+        self.group.update(cx, |f, cx| f.set_value(s.group, window, cx));
+        self.content.update(cx, |f, cx| f.set_value(s.content, window, cx));
+        self.keyword.update(cx, |f, cx| f.focus(window, cx));
+        self.status = "".into();
+        cx.notify();
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let snippet = Snippet {
+            keyword: self.keyword.read(cx).value().trim().to_string(),
+            name: self.name.read(cx).value().trim().to_string(),
+            group: self.group.read(cx).value().trim().to_string(),
+            content: self.content.read(cx).value().to_string(),
+            enabled: self.enabled,
+            ..Default::default()
+        };
+        let keyword = snippet.keyword.clone();
+        let editing = self.editing.clone();
+        let saved = keyword.clone();
+        self.change(cx, move |st| {
+            match editing.as_deref() {
+                Some(old) => {
+                    let i = st.find(old).ok_or_else(|| std::io::Error::other(format!("{old:?} was removed elsewhere")))?;
+                    st.update(i, snippet)?;
+                }
+                None => {
+                    st.add(snippet)?;
+                }
+            }
+            Ok(format!("Saved {saved}"))
+        });
+        if !self.status.starts_with("Not saved") {
+            self.editing = Some(keyword);
+        }
+    }
+
+    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(old) = self.editing.clone() else { return };
+        self.change(cx, move |st| {
+            st.remove(&old).ok_or_else(|| std::io::Error::other(format!("{old:?} was removed elsewhere")))?;
+            Ok(format!("Deleted {old}"))
+        });
+        let status = self.status.clone();
+        self.open(None, window, cx);
+        self.status = status;
+    }
+
+    fn set_group(&mut self, name: String, enabled: bool, cx: &mut Context<Self>) {
+        self.change(cx, move |st| {
+            st.set_group_enabled(&name, enabled);
+            Ok(format!("Group {name} {}", if enabled { "on" } else { "off" }))
+        });
+    }
+}
+
+impl Render for Manager {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let editing = self.editing.clone();
+        let rows = self.hits.iter().map(|&i| {
+            let s = &self.store.snippets[i];
+            let active = self.store.is_active(s);
+            let selected = editing.as_deref() == Some(s.keyword.as_str());
+            div()
+                .id(("snippet", i))
+                .flex()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .when(selected, |d| d.bg(rgb(0x2d3748)))
+                .when(!active, |d| d.text_color(rgb(0x718096)))
+                .child(div().w(px(100.)).flex_none().overflow_hidden().child(s.keyword.clone()))
+                .child(div().flex_1().overflow_hidden().whitespace_nowrap().child(if s.name.is_empty() {
+                    s.content.lines().next().unwrap_or("").chars().take(60).collect::<String>()
+                } else {
+                    s.name.clone()
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| this.open(Some(i), window, cx)))
+        });
+
+        let groups = self.store.groups.iter().map(|g| {
+            let name = g.name.clone();
+            div().child(
+                Switch::new(SharedString::from(format!("group-{}", g.name)))
+                    .checked(g.enabled)
+                    .label(g.name.clone())
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| this.set_group(name.clone(), *on, cx))),
+            )
+        });
+
+        let list = div()
+            .w(px(340.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(Input::new(&self.search))
+            .child(div().id("list").flex_1().overflow_y_scroll().flex().flex_col().children(rows))
+            .when(!self.store.groups.is_empty(), |d| {
+                d.child(div().text_color(rgb(0x90cdf4)).child("Groups")).child(div().flex().flex_wrap().gap_3().children(groups))
+            });
+
+        let form = div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().text_color(rgb(0x90cdf4)).child(match &self.editing {
+                Some(k) => format!("Edit {k}"),
+                None => "New snippet".into(),
+            }))
+            .child(Input::new(&self.keyword))
+            .child(Input::new(&self.name))
+            .child(Input::new(&self.group))
+            .child(div().flex_1().child(Textarea::new(&self.content).h_full()))
+            .child(
+                Switch::new("enabled")
+                    .checked(self.enabled)
+                    .label("Enabled")
+                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                        this.enabled = *on;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(Button::new("save").primary().label("Save").on_click(cx.listener(|this, _, _, cx| this.save(cx))))
+                    .child(Button::new("new").label("New").on_click(cx.listener(|this, _, window, cx| this.open(None, window, cx))))
+                    .when(self.editing.is_some(), |d| {
+                        d.child(
+                            Button::new("delete")
+                                .danger()
+                                .label("Delete")
+                                .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
+                        )
+                    }),
+            )
+            .child(div().text_color(rgb(0xa0aec0)).child(self.status.clone()));
+
+        div()
+            .size_full()
+            .flex()
+            .gap_4()
+            .p_3()
+            .bg(rgb(0x1a2029))
+            .text_color(rgb(0xe2e8f0))
+            .child(list)
+            .child(form)
+    }
+}
+
+pub fn run() -> ExitCode {
+    let store = match Store::load() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("texpander: {}: {e}", crate::store::path().display());
+            return ExitCode::FAILURE;
+        }
+    };
+    gpui_platform::application().run(move |cx: &mut App| {
+        gpui_component::init(cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(980.), px(620.)), cx))),
+            app_id: Some("texpander".into()),
+            ..Default::default()
+        };
+        cx.open_window(options, |window, cx| {
+            window.set_window_title("Texpander snippets");
+            let manager = cx.new(|cx| Manager::new(store, window, cx));
+            cx.new(|cx| Root::new(manager, window, cx))
+        })
+        .detach();
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        cx.activate(true);
+    });
+    ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_matches_all_words_and_sorts_by_keyword() {
+        let s = |k: &str, n: &str, g: &str| Snippet { keyword: k.into(), name: n.into(), group: g.into(), enabled: false, ..Default::default() };
+        let st = Store { snippets: vec![s(";zz", "Home", "Personal"), s(";aa", "Work home", ""), s(";mm", "Other", "")], ..Default::default() };
+        assert_eq!(filter("", &st), vec![1, 2, 0]);
+        assert_eq!(filter("home", &st), vec![1, 0]); // disabled snippets still listed
+        assert_eq!(filter("home personal", &st), vec![0]);
+    }
+}
