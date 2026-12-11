@@ -146,9 +146,23 @@ const MONTHS: [&str; 12] = [
 /// Format `t` with a Qt date-time format string (what Beeftext uses): d dd ddd dddd, M MM MMM
 /// MMMM, yy yyyy, h hh H HH, m mm, s ss, z zzz, AP ap A a, t, and 'quoted text'.
 /// Day and month names are English.
+/// Whether `fmt` has an AP/ap/A/a field outside quoted text, which switches h to 12-hour.
+fn has_am_pm(chars: &[char]) -> bool {
+    let mut quoted = false;
+    for &c in chars {
+        match c {
+            // '' toggles twice, so it leaves the state as it was, as the formatter does.
+            '\'' => quoted = !quoted,
+            'A' | 'a' if !quoted => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 pub fn qt_format(t: &Zoned, fmt: &str) -> String {
-    let twelve = fmt.contains(['A', 'a']);
     let chars: Vec<char> = fmt.chars().collect();
+    let twelve = has_am_pm(&chars);
     let mut out = String::new();
     let mut i = 0;
     while i < chars.len() {
@@ -279,6 +293,10 @@ mod tests {
         assert_eq!(qt_format(&t, "h:mm ap"), "2:05 pm");
         assert_eq!(qt_format(&t, "'Today is' dd 'o''clock' ''"), "Today is 07 o'clock '");
         assert_eq!(qt_format(&t, "t"), "+07");
+        // An "a" in quoted text is a letter, not the AM/PM field, so h stays 24-hour.
+        assert_eq!(qt_format(&t, "'at' h:mm"), "at 14:05");
+        assert_eq!(qt_format(&t, "'it''s at' h:mm"), "it's at 14:05");
+        assert_eq!(qt_format(&t, "'at' h:mm a"), "at 2:05 pm");
     }
 
     #[test]
