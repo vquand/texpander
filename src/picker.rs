@@ -3,13 +3,13 @@
 //! value in the same box before it is printed.
 
 use crate::{
-    search,
-    store::{self, Store},
+    input_source, search,
+    store::{self, Lang, Store},
     vars::{self, Expansion},
 };
 use gpui::{
-    App, Bounds, Context, Entity, KeyBinding, Render, Window, WindowBounds, WindowKind, WindowOptions, actions, div,
-    prelude::*, px, rgb, size,
+    AnyElement, App, Bounds, Context, Entity, KeyBinding, Render, Task, Window, WindowBounds, WindowKind,
+    WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
 use gpui_component::{
     Root,
@@ -18,19 +18,23 @@ use gpui_component::{
 use std::collections::HashMap;
 use std::io::Write;
 use std::process::{ExitCode, exit};
+use std::time::Duration;
 
 actions!(picker, [Up, Down, Pick, Cancel]);
 
 const CONTEXT: &str = "Picker";
 const ROWS: usize = 8;
+/// How often the input source label is re-read while the picker is open.
+const SOURCE_POLL: Duration = Duration::from_millis(250);
 
 /// What `pick` prints on stdout.
 #[derive(Clone, Copy)]
 pub enum Output {
     /// The expanded text only.
     Text,
-    /// `{"text": …, "cursor_back": n}` for the shell side, which presses Left n times after
-    /// pasting so the cursor lands on `#{cursor}`.
+    /// `{"text": …, "cursor_back": n, "switch_to": "en" | "vi" | null}` for the shell side,
+    /// which presses Left n times after pasting so the cursor lands on `#{cursor}`, then switches
+    /// the input source if the snippet asks for it (TEX-16).
     Json,
 }
 
@@ -50,6 +54,9 @@ struct Picker {
     hits: Vec<usize>,
     selected: usize,
     prompting: Option<Prompting>,
+    /// The active input source's label, "en" or "vi" for the two that matter (TEX-14).
+    source: Option<String>,
+    _watch_source: Task<()>,
 }
 
 impl Picker {
@@ -65,7 +72,32 @@ impl Picker {
         })
         .detach();
         query.update(cx, |q, cx| q.focus(window, cx));
-        let mut this = Self { store, output, query, hits: vec![], selected: 0, prompting: None };
+        // The user may switch the input source (Super+Space) while the picker is open.
+        let watch = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SOURCE_POLL).await;
+                let now = input_source::read();
+                let alive = this.update(cx, |p: &mut Self, cx| {
+                    if p.source != now {
+                        p.source = now;
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut this = Self {
+            store,
+            output,
+            query,
+            hits: vec![],
+            selected: 0,
+            prompting: None,
+            source: input_source::read(),
+            _watch_source: watch,
+        };
         this.refresh(cx);
         this
     }
@@ -131,7 +163,8 @@ impl Picker {
             eprintln!("texpander: could not save use count: {e}"); // the pick still goes through
         }
         let mut out = std::io::stdout();
-        let _ = out.write_all(render(&e, self.output).as_bytes()).and_then(|_| out.flush());
+        let printed = render(&e, self.store.snippets[i].switch_to, self.output);
+        let _ = out.write_all(printed.as_bytes()).and_then(|_| out.flush());
         exit(0);
     }
 
@@ -143,10 +176,39 @@ impl Picker {
     }
 }
 
-fn render(e: &Expansion, output: Output) -> String {
+fn render(e: &Expansion, switch_to: Option<Lang>, output: Output) -> String {
     match output {
         Output::Text => e.text.clone(),
-        Output::Json => serde_json::json!({ "text": e.text, "cursor_back": e.cursor_back }).to_string(),
+        Output::Json => serde_json::json!({
+            "text": e.text,
+            "cursor_back": e.cursor_back,
+            "switch_to": switch_to.map(Lang::as_str),
+        })
+        .to_string(),
+    }
+}
+
+impl Picker {
+    /// A text box with the input source label beside it, when the extension reports one.
+    fn with_source(&self, input: Input) -> AnyElement {
+        let row = div().flex().items_center().gap_2().child(div().flex_1().child(input));
+        match &self.source {
+            None => row.into_any_element(),
+            Some(label) => {
+                let vi = label == Lang::Vi.as_str();
+                row.child(
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(if vi { 0x744210 } else { 0x2d3748 }))
+                        .text_color(rgb(if vi { 0xfbd38d } else { 0xa0aec0 }))
+                        .child(label.clone()),
+                )
+                .into_any_element()
+            }
+        }
     }
 }
 
@@ -177,7 +239,7 @@ impl Render for Picker {
                     p.prompts.len()
                 )))
                 .child(div().child(p.prompts[n].clone()))
-                .child(Input::new(&p.answer));
+                .child(self.with_source(Input::new(&p.answer)));
         }
 
         // Keep the selected row in the visible window of ROWS.
@@ -199,13 +261,16 @@ impl Render for Picker {
                 } else {
                     s.name.clone()
                 }))
+                .when_some(s.switch_to, |d, lang| {
+                    d.child(div().flex_none().text_color(rgb(0x718096)).child(format!("then {}", lang.as_str())))
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.selected = n;
                     this.pick(window, cx);
                 }))
         });
 
-        root.child(Input::new(&self.query)).child(div().flex().flex_col().children(rows)).when(
+        root.child(self.with_source(Input::new(&self.query))).child(div().flex().flex_col().children(rows)).when(
             self.hits.is_empty(),
             |d| {
                 d.child(div().px_3().text_color(rgb(0x718096)).child(if self.store.snippets.is_empty() {
@@ -270,8 +335,10 @@ mod tests {
     #[test]
     fn json_output_carries_cursor() {
         let e = Expansion { text: "a\"b".into(), cursor_back: 2 };
-        assert_eq!(render(&e, Output::Text), "a\"b");
-        let v: serde_json::Value = serde_json::from_str(&render(&e, Output::Json)).unwrap();
-        assert_eq!(v, serde_json::json!({ "text": "a\"b", "cursor_back": 2 }));
+        assert_eq!(render(&e, Some(Lang::Vi), Output::Text), "a\"b");
+        let v: serde_json::Value = serde_json::from_str(&render(&e, None, Output::Json)).unwrap();
+        assert_eq!(v, serde_json::json!({ "text": "a\"b", "cursor_back": 2, "switch_to": null }));
+        let v: serde_json::Value = serde_json::from_str(&render(&e, Some(Lang::Vi), Output::Json)).unwrap();
+        assert_eq!(v["switch_to"], "vi");
     }
 }

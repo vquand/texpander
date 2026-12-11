@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# End-to-end test of texpander inside a headless GNOME Shell (mutter --headless).
+# End-to-end test of texpander inside its own GNOME Shell.
 #
 #   gnome-extension/test/sandbox/run.sh [path/to/texpander]
 #
 # Starts its own D-Bus session, HOME and Wayland display, so it never touches your desktop.
 # Needs gnome-shell (45+), python3-gi with GTK 4, and a Vulkan driver for the picker
-# (mesa-vulkan-drivers gives the lavapipe software one). Screenshots go to $OUT (default
-# /tmp/texpander-sandbox). Exits non-zero on the first failed check.
+# (mesa-vulkan-drivers gives the lavapipe software one). With Xvfb installed, GNOME Shell runs
+# nested in a private Xvfb display; without it, headless (--headless). On some machines a
+# headless shell maps no windows at all, so Xvfb is the safer choice. Screenshots go to $OUT
+# (default /tmp/texpander-sandbox). Exits non-zero on the first failed check.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -42,10 +44,15 @@ cp -r "$REPO/gnome-extension/texpander@vquand.github.io" "$HERE/sandbox@texpande
 glib-compile-schemas "$EXT/texpander@vquand.github.io/schemas"
 gsettings set org.gnome.shell enabled-extensions "['texpander@vquand.github.io', 'sandbox@texpander.test']"
 gsettings set org.gnome.shell welcome-dialog-last-shown-version '999'
+# Two input sources, English and Vietnamese. ibus-bamboo needs a running ibus, so the xkb "vn"
+# layout stands in for it here; the extension counts both as Vietnamese.
+gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'vn')]"
 
 texpander add ";d" 'Today #{date}#{cursor}!' >/dev/null
 texpander add ";c" '[#{clipboard}]' >/dev/null
 texpander add ";hi" 'Hi #{input:Who}' Greeting >/dev/null
+texpander add --switch vi ";xc" 'Xin chào ' 'Lời chào' >/dev/null
+texpander add --switch en ";bye" ' Bye' >/dev/null
 TODAY=$(date +%F)
 # The GTK target needs a Python whose version matches the installed python3-gi.
 PY=
@@ -62,8 +69,20 @@ cleanup() {
 }
 trap cleanup EXIT
 
-gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x800 --wayland-display texpander-test \
-    >"$OUT/gnome-shell.log" 2>&1 &
+if command -v Xvfb >/dev/null; then
+    exec {DFD}<> <(:)
+    Xvfb -displayfd "$DFD" -screen 0 1280x800x24 -nolisten tcp >"$OUT/xvfb.log" 2>&1 &
+    PIDS+=($!)
+    read -r -t 10 XDISPLAY <&"$DFD" || { echo "FAIL: Xvfb did not start: $(cat "$OUT/xvfb.log")" >&2; exit 1; }
+    exec {DFD}<&-
+    DISPLAY=:$XDISPLAY gnome-shell --nested --wayland --no-x11 --wayland-display texpander-test \
+        >"$OUT/gnome-shell.log" 2>&1 &
+    SHELL_KIND=nested
+else
+    gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x800 --wayland-display texpander-test \
+        >"$OUT/gnome-shell.log" 2>&1 &
+    SHELL_KIND=headless
+fi
 PIDS+=($!)
 export WAYLAND_DISPLAY=texpander-test GDK_BACKEND=wayland GTK_A11Y=none
 
@@ -86,7 +105,9 @@ wait_for 60 gdbus call --session -d io.github.vquand.TexpanderSandbox -o /io/git
     -m io.github.vquand.TexpanderSandbox.FocusClass >/dev/null 2>&1 || fail "sandbox extension not on the bus"
 wait_for 10 gdbus introspect --session -d io.github.vquand.Texpander -o /io/github/vquand/Texpander >/dev/null 2>&1 \
     || fail "texpander extension not on the bus"
-ok "gnome-shell $(gnome-shell --version | cut -d' ' -f3) headless, both extensions enabled"
+started_up() { [[ "$(sbs StartedUp)" == "(true,)" ]]; }
+wait_for 30 started_up || fail "gnome-shell never finished starting up"
+ok "gnome-shell $(gnome-shell --version | cut -d' ' -f3) $SHELL_KIND, both extensions enabled"
 sb HideOverview
 
 start_target() { # start_target <app-id> <state-file>
@@ -200,5 +221,71 @@ sleep 0.3
 sb Keys "['Return']"
 wait_for 5 grep -q "Today $TODAY!" "$SANDBOX/target4.json" || fail "slice pick not pasted"
 ok "Zalem slice activate() opens the picker and the pick is pasted"
+
+sleep 1
+
+# The active input source goes to $XDG_RUNTIME_DIR/texpander/input-source for the picker (TEX-14).
+SOURCE_FILE=$XDG_RUNTIME_DIR/texpander/input-source
+source_is() { [[ "$(cat "$SOURCE_FILE" 2>/dev/null)" == "$1" ]]; }
+input_is() { [[ "$(sbs InputSource)" == "$1" ]]; }
+wait_for 3 source_is en || fail "input source file says '$(cat "$SOURCE_FILE" 2>/dev/null)', not 'en'"
+ok "English input source written as 'en'"
+sb SetInputSource "'vn'"
+wait_for 3 source_is vi || fail "input source file says '$(cat "$SOURCE_FILE")' after switching to vn, not 'vi'"
+ok "Vietnamese input source written as 'vi'"
+
+# The picker shows it, and follows a switch made while it is open.
+S5=$SANDBOX/target5.json
+start_target org.texpander.Viet "$S5"
+sb SetClipboard "OLD"
+pick
+wait_for 20 focus_is texpander || fail "picker did not open for the input source checks"
+sleep 0.8
+sb Screenshot "$OUT/source-vi.png"
+sb SetInputSource "'us'"
+wait_for 3 source_is en || fail "switch to us while the picker was open not written"
+sleep 0.8
+sb Screenshot "$OUT/source-en.png"
+ok "picker open over a source switch (look at source-vi.png and source-en.png for the label)"
+
+# Diacritic-insensitive search (TEX-15): plain "xin chao" finds "Xin chào", and that snippet
+# switches to Vietnamese after it is inserted (TEX-16).
+sb Type "xin chao"
+sleep 0.5
+sb Screenshot "$OUT/search-folded.png"
+sb Keys "['Return']"
+wait_for 5 grep -q "Xin chào " "$S5" || fail "'xin chao' did not find and paste 'Xin chào': $(cat "$S5")"
+ok "typed 'xin chao', picked and pasted 'Xin chào '"
+wait_for 3 input_is vn || fail "input source is $(sbs InputSource) after ;xc, not vn"
+wait_for 3 source_is vi || fail "input source file not 'vi' after ;xc"
+ok "snippet with --switch vi switched the input source to Vietnamese"
+wait_for 3 clip_is OLD || fail "clipboard not restored after ;xc"
+
+# And a snippet with --switch en switches back.
+pick
+wait_for 20 focus_is texpander || fail "picker did not open for ;bye"
+sleep 0.5
+sb Type ";bye"
+sleep 0.3
+sb Keys "['Return']"
+wait_for 5 grep -q "Xin chào  Bye" "$S5" || fail ";bye not pasted: $(cat "$S5")"
+wait_for 3 input_is us || fail "input source is $(sbs InputSource) after ;bye, not us"
+ok "snippet with --switch en switched back to English"
+wait_for 3 clip_is OLD || fail "clipboard not restored after ;bye"
+
+# A snippet without a switch leaves the source alone.
+sb SetInputSource "'vn'"
+wait_for 3 source_is vi || fail "switch to vn not written"
+pick
+wait_for 20 focus_is texpander || fail "picker did not open for ;d under vn"
+sleep 0.5
+sb Type ";d"
+sleep 0.3
+sb Keys "['Return']"
+wait_for 5 grep -q "Today $TODAY!" "$S5" || fail ";d not pasted under vn: $(cat "$S5")"
+sleep 0.5
+input_is vn || fail "a snippet with no switch changed the input source to $(sbs InputSource)"
+ok "a snippet with no switch keeps the input source"
+wait_for 3 clip_is OLD || fail "clipboard not restored after ;d under vn"
 
 echo "all sandbox checks passed; screenshots in $OUT"

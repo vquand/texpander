@@ -27,9 +27,9 @@ Pasting (Ctrl+V) never triggers it.
 
 ## Phase 2: Bamboo awareness
 
-- [ ] **Detect active input source (en / Bamboo)** (TEX-14). Via shell extension InputSourceManager. Show en/vi in the picker.
-- [ ] **Diacritic-insensitive search** (TEX-15). 'dia chi' finds 'địa chỉ'.
-- [ ] **Per-snippet input source switch after insert** (TEX-16). Optional: switch to Bamboo or back to en after inserting.
+- [ ] **Detect active input source (en / Bamboo)** (TEX-14). Via shell extension InputSourceManager. Show en/vi in the picker. *Status: built: the extension writes the source to `$XDG_RUNTIME_DIR/texpander/input-source`, the picker shows it beside the search box (`gnome-extension/texpander@vquand.github.io/inputsource.js`, `src/input_source.rs`). Passes the sandbox test with the `vn` xkb layout standing in for Bamboo; not yet tried with real ibus-bamboo.*
+- [x] **Diacritic-insensitive search** (TEX-15). 'dia chi' finds 'địa chỉ'. *Status: done: `src/search.rs`, picker and manager. Marks you leave out are ignored, marks you type must match ('chó' does not find 'chỏ').*
+- [ ] **Per-snippet input source switch after insert** (TEX-16). Optional: switch to Bamboo or back to en after inserting. *Status: built: `switch_to` on a snippet, set in the manager or with `add --switch en|vi`; the extension switches after the paste. Passes the sandbox test with the `vn` xkb layout; not yet tried with real ibus-bamboo.*
 
 ## Phase 3: Auto-expand on typed keywords (English input only)
 

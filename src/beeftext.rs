@@ -71,6 +71,7 @@ pub fn import(json: &str, store: &mut Store) -> Result<Report, String> {
             content,
             group,
             enabled: c.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+            switch_to: None, // Beeftext has no input sources
             uses: 0,
             created: date_of(c, &["creationDateTime", "created"]),
             modified: date_of(c, &["modificationDateTime", "lastModified", "modified"]),

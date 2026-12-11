@@ -7,6 +7,7 @@ import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 
+import * as Keyboard from 'resource:///org/gnome/shell/ui/status/keyboard.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const IFACE = `<node>
@@ -19,7 +20,10 @@ const IFACE = `<node>
     <method name="GetClipboard"><arg type="s" direction="out"/></method>
     <method name="Screenshot"><arg type="s" direction="in"/></method>
     <method name="HideOverview"/>
+    <method name="StartedUp"><arg type="b" direction="out"/></method>
     <method name="ActivateModule"><arg type="s" direction="in"/></method>
+    <method name="InputSource"><arg type="s" direction="out"/></method>
+    <method name="SetInputSource"><arg type="s" direction="in"/></method>
   </interface>
 </node>`;
 
@@ -59,9 +63,16 @@ export default class Sandbox {
     Type(text) {
         let t = GLib.get_monotonic_time();
         for (const ch of text) {
-            const k = Clutter.unicode_to_keysym(ch.codePointAt(0));
+            // Hold Shift by hand for capitals: a nested shell does not add it for us.
+            const lower = ch.toLowerCase();
+            const shift = lower !== ch && [...lower].length === 1;
+            const k = Clutter.unicode_to_keysym((shift ? lower : ch).codePointAt(0));
+            if (shift)
+                this._kb.notify_keyval(t++, Clutter.KEY_Shift_L, Clutter.KeyState.PRESSED);
             this._kb.notify_keyval(t++, k, Clutter.KeyState.PRESSED);
             this._kb.notify_keyval(t++, k, Clutter.KeyState.RELEASED);
+            if (shift)
+                this._kb.notify_keyval(t++, Clutter.KEY_Shift_L, Clutter.KeyState.RELEASED);
         }
     }
 
@@ -99,6 +110,24 @@ export default class Sandbox {
             new m.default().activate();
             invocation.return_value(null);
         }).catch(e => invocation.return_dbus_error('io.github.vquand.TexpanderSandbox.Error', e.message));
+    }
+
+    /** The active input source's id, such as "us" or "vn". */
+    InputSource() {
+        return Keyboard.getInputSourceManager().currentSource?.id ?? '';
+    }
+
+    /** Switch input source by id, as the user would with Super+Space. */
+    SetInputSource(id) {
+        const source = Object.values(Keyboard.getInputSourceManager().inputSources).find(s => s.id === id);
+        if (!source)
+            throw new Error(`no input source ${id}`);
+        source.activate(true);
+    }
+
+    /** Whether the startup animation is over; until then no window gets focus. */
+    StartedUp() {
+        return !Main.layoutManager._startingUp;
     }
 
     HideOverview() {
