@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Texpander
+Comment=Manage text snippets
+Exec=texpander manage
+Icon=texpander
+Terminal=false
+Categories=Utility;
+Keywords=snippet;text;expander;
