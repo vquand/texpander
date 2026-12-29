@@ -4,19 +4,24 @@
 //! picker in the meantime is never lost.
 
 use crate::search;
+use crate::settings::{self, Settings};
 use crate::store::{Lang, Matching, Snippet, Store};
+use crate::{gsettings, store};
 use gpui::{
-    App, Bounds, Context, Entity, Render, SharedString, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
-    size,
+    AnyElement, App, Bounds, Context, Entity, KeyBinding, Render, SharedString, Window, WindowBounds, WindowOptions,
+    actions, div, prelude::*, px, size,
 };
 use gpui_component::{
-    Root,
+    ActiveTheme, Icon, IconName, Root, Theme, TitleBar,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     radio::{Radio, RadioGroup},
     switch::Switch,
 };
 use std::process::ExitCode;
+
+actions!(manager, [Close]);
+const CONTEXT: &str = "Manager";
 
 /// How the list is sorted (TEX-27).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,11 +66,60 @@ const MATCH_CHOICES: [Option<Matching>; 3] = [None, Some(Matching::Strict), Some
 /// The "Case" choices: the default, must match, any case.
 const CASE_CHOICES: [Option<bool>; 3] = [None, Some(true), Some(false)];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    /// Nothing picked yet, or after Cancel or Delete.
+    Empty,
+    /// The snippet form, after New or a click on a snippet.
+    Form,
+    Settings,
+}
+
+/// The settings pane: the GNOME extension's keys, `settings.json` and the snippet defaults.
+struct Prefs {
+    /// The extension's settings could be read; without them its rows are hidden.
+    gnome: bool,
+    auto_expand: bool,
+    expand_vi: bool,
+    emoji: bool,
+    shortcut: Entity<InputState>,
+    binary: Entity<InputState>,
+    terminals: Entity<InputState>,
+    no_expand: Entity<InputState>,
+    no_emoji: Entity<InputState>,
+    paste_ms: Entity<InputState>,
+    cursor_ms: Entity<InputState>,
+    restore_ms: Entity<InputState>,
+    shell: bool,
+    backup_hours: Entity<InputState>,
+    backup_keep: Entity<InputState>,
+    matching: Matching,
+    case_sensitive: bool,
+}
+
+/// The extension's string and string-list keys, with the field that shows each one.
+fn text_keys(p: &Prefs) -> [(&'static str, &Entity<InputState>); 5] {
+    [
+        ("pick-shortcut", &p.shortcut),
+        ("texpander-path", &p.binary),
+        ("terminal-wm-classes", &p.terminals),
+        ("auto-expand-excluded-wm-classes", &p.no_expand),
+        ("emoji-excluded-wm-classes", &p.no_emoji),
+    ]
+}
+
+fn int_keys(p: &Prefs) -> [(&'static str, &Entity<InputState>); 3] {
+    [("paste-delay-ms", &p.paste_ms), ("cursor-delay-ms", &p.cursor_ms), ("restore-delay-ms", &p.restore_ms)]
+}
+
 struct Manager {
     store: Store,
     search: Entity<InputState>,
     hits: Vec<usize>,
     sort: Sort,
+    /// What the right side shows.
+    pane: Pane,
+    prefs: Prefs,
     /// Keyword of the snippet in the form, as it is in the store; `None` for a new snippet.
     editing: Option<String>,
     keyword: Entity<InputState>,
@@ -101,12 +155,37 @@ impl Manager {
             TextareaState::new(window, cx)
                 .placeholder("Snippet text. Variables: #{date} #{clipboard} #{cursor} #{input:Prompt} …")
         });
+        let mut field = |hint: &str| {
+            let hint = hint.to_string();
+            cx.new(|cx| InputState::new(window, cx).placeholder(hint))
+        };
+        let prefs = Prefs {
+            gnome: false,
+            auto_expand: false,
+            expand_vi: false,
+            emoji: false,
+            shortcut: field("<Super>semicolon"),
+            binary: field("texpander"),
+            terminals: field("Window classes, comma separated"),
+            no_expand: field("Window classes, comma separated"),
+            no_emoji: field("Window classes, comma separated"),
+            paste_ms: field("60"),
+            cursor_ms: field("150"),
+            restore_ms: field("400"),
+            shell: false,
+            backup_hours: field("24"),
+            backup_keep: field("10"),
+            matching: Matching::Strict,
+            case_sensitive: true,
+        };
         search.update(cx, |s, cx| s.focus(window, cx));
         let mut this = Self {
             store,
             search,
             hits: vec![],
             sort: Sort::Keyword,
+            pane: Pane::Empty,
+            prefs,
             editing: None,
             keyword,
             name,
@@ -147,6 +226,7 @@ impl Manager {
 
     fn open(&mut self, i: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let s = i.map(|i| self.store.snippets[i].clone()).unwrap_or_default();
+        self.pane = Pane::Form;
         self.editing = i.map(|_| s.keyword.clone());
         self.enabled = s.enabled;
         self.html = s.html;
@@ -197,7 +277,7 @@ impl Manager {
         }
     }
 
-    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn delete(&mut self, cx: &mut Context<Self>) {
         let Some(old) = self.editing.clone() else { return };
         if !self.delete_armed {
             // A delete can't be undone, so the first click only asks.
@@ -210,9 +290,121 @@ impl Manager {
             st.remove(&old).ok_or_else(|| std::io::Error::other(format!("{old:?} was removed elsewhere")))?;
             Ok(format!("Deleted {old}"))
         });
-        let status = self.status.clone();
-        self.open(None, window, cx);
-        self.status = status;
+        self.close(cx);
+    }
+
+    /// Show the settings pane, read fresh from the extension and the files.
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pane = Pane::Settings;
+        self.editing = None;
+        self.delete_armed = false;
+        self.status = "".into();
+        let p = &mut self.prefs;
+        let read = |key| gsettings::get(key);
+        let gnome = (|| -> Result<_, String> {
+            let flags = (
+                read("auto-expand")? == "true",
+                read("auto-expand-vietnamese")? == "true",
+                read("emoji-shortcodes")? == "true",
+            );
+            let mut texts = vec![];
+            for (key, _) in text_keys(p) {
+                texts.push(gsettings::parse_strings(&read(key)?).join(", "));
+            }
+            let mut ints = vec![];
+            for (key, _) in int_keys(p) {
+                ints.push(read(key)?.trim_start_matches("int32 ").to_string());
+            }
+            Ok((flags, texts, ints))
+        })();
+        match gnome {
+            Ok(((a, v, e), texts, ints)) => {
+                (p.gnome, p.auto_expand, p.expand_vi, p.emoji) = (true, a, v, e);
+                for ((_, f), t) in text_keys(p).into_iter().zip(texts) {
+                    f.update(cx, |f, cx| f.set_value(t, window, cx));
+                }
+                for ((_, f), t) in int_keys(p).into_iter().zip(ints) {
+                    f.update(cx, |f, cx| f.set_value(t, window, cx));
+                }
+            }
+            Err(e) => {
+                p.gnome = false;
+                self.status =
+                    format!("GNOME extension settings not found ({e}); only Texpander's own are shown").into();
+            }
+        }
+        let p = &mut self.prefs;
+        let own = Settings::load_from(&settings::path_for(&store::path())).unwrap_or_else(|e| {
+            self.status = format!("settings.json can't be read: {e}").into();
+            Settings::default()
+        });
+        p.shell = own.shell;
+        p.backup_hours.update(cx, |f, cx| f.set_value(own.backup_every_hours.to_string(), window, cx));
+        p.backup_keep.update(cx, |f, cx| f.set_value(own.backup_keep.to_string(), window, cx));
+        (p.matching, p.case_sensitive) = (self.store.defaults.matching, self.store.defaults.case_sensitive);
+        cx.notify();
+    }
+
+    fn save_settings(&mut self, cx: &mut Context<Self>) {
+        let p = &self.prefs;
+        let text = |f: &Entity<InputState>| f.read(cx).value().trim().to_string();
+        let number = |name: &str, f: &Entity<InputState>| {
+            text(f).parse::<u32>().map_err(|_| format!("{name} takes a whole number, not {:?}", text(f)))
+        };
+        let result = (|| -> Result<(), String> {
+            let hours = number("Back up every", &p.backup_hours)?;
+            let keep = number("Backups kept", &p.backup_keep)?.max(1);
+            let mut gnome = vec![];
+            if p.gnome {
+                for (key, f) in int_keys(p) {
+                    gnome.push((key, number(key, f)?.min(i32::MAX as u32).to_string()));
+                }
+                for (key, f) in text_keys(p) {
+                    let value = if key == "texpander-path" {
+                        gsettings::quote(&text(f))
+                    } else {
+                        let items: Vec<String> =
+                            text(f).split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                        gsettings::strv(&items)
+                    };
+                    gnome.push((key, value));
+                }
+                for (key, on) in [
+                    ("auto-expand", p.auto_expand),
+                    ("auto-expand-vietnamese", p.expand_vi),
+                    ("emoji-shortcodes", p.emoji),
+                ] {
+                    gnome.push((key, on.to_string()));
+                }
+            }
+            // Read strictly: a broken settings.json is reported, never overwritten.
+            let path = settings::path_for(&store::path());
+            let mut own = Settings::load_from(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            (own.shell, own.backup_every_hours, own.backup_keep) = (p.shell, hours, keep);
+            own.save_to(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            for (key, value) in gnome {
+                gsettings::set(key, &value)?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            self.status = format!("Not saved: {e}").into();
+            cx.notify();
+            return;
+        }
+        let defaults = store::Defaults { matching: p.matching, case_sensitive: p.case_sensitive };
+        self.change(cx, move |st| {
+            st.defaults = defaults;
+            Ok("Settings saved".into())
+        });
+    }
+
+    /// Hide the form without saving; the status line stays.
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.pane = Pane::Empty;
+        self.editing = None;
+        self.delete_armed = false;
+        cx.notify();
     }
 
     fn set_group(&mut self, name: String, enabled: bool, cx: &mut Context<Self>) {
@@ -223,8 +415,143 @@ impl Manager {
     }
 }
 
+impl Manager {
+    fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().colors;
+        let p = &self.prefs;
+        let heading = |t: &'static str| div().pt_2().text_color(theme.link).child(t);
+        let row = |label: &'static str, control: AnyElement| {
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(div().w(px(190.)).flex_none().child(label))
+                .child(div().flex_1().child(control))
+        };
+        let input = |f: &Entity<InputState>| Input::new(f).into_any_element();
+        let switch = |id: &'static str, on: bool, label: &'static str, set: fn(&mut Prefs, bool)| {
+            Switch::new(id)
+                .checked(on)
+                .label(label)
+                .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                    set(&mut this.prefs, *on);
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        let body = div()
+            .id("settings")
+            .flex_1()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().text_color(theme.link).child("Settings"))
+            .when(p.gnome, |d| {
+                d.child(heading("Expansion"))
+                    .child(switch("auto-expand", p.auto_expand, "Expand typed keywords", |p, on| p.auto_expand = on))
+                    .child(switch("expand-vi", p.expand_vi, "Also under ibus-bamboo (Vietnamese)", |p, on| {
+                        p.expand_vi = on
+                    }))
+                    .child(switch("emoji", p.emoji, "Turn typed :name: into emoji", |p, on| p.emoji = on))
+                    .child(row("Never expand in", input(&p.no_expand)))
+                    .child(row("No emoji in", input(&p.no_emoji)))
+                    .child(heading("Picker and pasting"))
+                    .child(row("Picker shortcut", input(&p.shortcut)))
+                    .child(row("Terminals (Ctrl+Shift+V)", input(&p.terminals)))
+                    .child(row("Paste delay (ms)", input(&p.paste_ms)))
+                    .child(row("Cursor delay (ms)", input(&p.cursor_ms)))
+                    .child(row("Clipboard restore (ms)", input(&p.restore_ms)))
+                    .child(row("Texpander binary", input(&p.binary)))
+            })
+            .child(heading("Snippet defaults"))
+            .child(row(
+                "Typed keyword",
+                RadioGroup::horizontal("default-matching")
+                    .child(Radio::new("strict").label("strict: after a space or punctuation"))
+                    .child(Radio::new("loose").label("loose: at once"))
+                    .selected_index(Some(if p.matching == Matching::Loose { 1 } else { 0 }))
+                    .on_click(cx.listener(|this, i: &usize, _, cx| {
+                        this.prefs.matching = if *i == 1 { Matching::Loose } else { Matching::Strict };
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            ))
+            .child(row(
+                "Case",
+                RadioGroup::horizontal("default-case")
+                    .child(Radio::new("sensitive").label("must match"))
+                    .child(Radio::new("insensitive").label("any case"))
+                    .selected_index(Some(if p.case_sensitive { 0 } else { 1 }))
+                    .on_click(cx.listener(|this, i: &usize, _, cx| {
+                        this.prefs.case_sensitive = *i == 0;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            ))
+            .child(heading("Backups"))
+            .child(row("Back up every (hours, 0 off)", input(&p.backup_hours)))
+            .child(row("Backups kept", input(&p.backup_keep)))
+            .child(heading("Shell commands"))
+            .child(switch("shell", p.shell, "Run #{shell:…} commands in snippets", |p, on| p.shell = on))
+            .child(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child("Only switch this on if you trust every snippet: it runs any command they hold."),
+            );
+        div().flex_1().flex().flex_col().gap_2().child(body).child(
+            div()
+                .flex()
+                .gap_2()
+                .child(div().flex_1().text_color(theme.muted_foreground).child(self.status.clone()))
+                .child(Button::new("settings-cancel").label("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                    this.status = "".into();
+                    this.close(cx);
+                })))
+                .child(
+                    Button::new("settings-save")
+                        .primary()
+                        .label("Save")
+                        .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
+                ),
+        )
+    }
+}
+
+/// A title bar in the GNOME style: taller, the title centered and bold, a round close button.
+fn header_bar(cx: &mut Context<Manager>) -> impl IntoElement {
+    let theme = cx.theme().colors;
+    let close = div()
+        .id("close")
+        .size(px(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(theme.secondary)
+        .hover(|d| d.bg(theme.secondary_hover))
+        // Keep the press from starting a window move.
+        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_click(|_, _, cx| cx.quit())
+        .child(Icon::new(IconName::WindowClose).size(px(12.)));
+    // shortcut: only a close button, as GNOME's default button layout has; add minimize and
+    // maximize if someone turns them on in GNOME.
+    TitleBar::new().window_controls(false).h(px(46.)).pl(px(12.)).pr(px(11.)).child(
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .child(div().w(px(24.)))
+            .child(
+                div().flex_1().flex().justify_center().font_weight(gpui::FontWeight::BOLD).child("Texpander snippets"),
+            )
+            .child(close),
+    )
+}
+
 impl Render for Manager {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().colors;
         let editing = self.editing.clone();
         let defaults = self.store.defaults;
         let usage = editing
@@ -243,11 +570,13 @@ impl Render for Manager {
                 .px_2()
                 .py_1()
                 .rounded_md()
-                .when(selected, |d| d.bg(rgb(0x2d3748)))
-                .when(!active, |d| d.text_color(rgb(0x718096)))
+                .when(selected, |d| d.bg(theme.list_active))
+                .when(!active, |d| d.text_color(theme.muted_foreground))
                 .child(div().w(px(100.)).flex_none().overflow_hidden().child(s.keyword.clone()))
                 .when(self.sort != Sort::Keyword, |d| {
-                    d.child(div().w(px(36.)).flex_none().text_color(rgb(0xa0aec0)).child(format!("{}×", s.uses)))
+                    d.child(
+                        div().w(px(36.)).flex_none().text_color(theme.muted_foreground).child(format!("{}×", s.uses)),
+                    )
                 })
                 .child(div().flex_1().overflow_hidden().whitespace_nowrap().child(if s.name.is_empty() {
                     s.content.lines().next().unwrap_or("").chars().take(60).collect::<String>()
@@ -273,7 +602,25 @@ impl Render for Manager {
             .flex()
             .flex_col()
             .gap_2()
-            .child(Input::new(&self.search))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.search)))
+                    .child(
+                        Button::new("new")
+                            .primary()
+                            .icon(IconName::Plus)
+                            .label("New")
+                            .on_click(cx.listener(|this, _, window, cx| this.open(None, window, cx))),
+                    )
+                    .child(
+                        Button::new("settings")
+                            .icon(IconName::Settings)
+                            .label("Settings")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+                    ),
+            )
             .child(
                 div().flex().gap_2().child("Sort:").child(
                     RadioGroup::horizontal("sort")
@@ -287,9 +634,27 @@ impl Render for Manager {
                         })),
                 ),
             )
-            .child(div().id("list").flex_1().overflow_y_scroll().flex().flex_col().children(rows))
+            .child(if self.hits.is_empty() {
+                div()
+                    .id("list")
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.secondary)
+                    .text_color(theme.muted_foreground)
+                    .child(Icon::new(IconName::Inbox).size(px(40.)))
+                    .child(if self.store.snippets.is_empty() { "No snippets yet" } else { "No matches" })
+            } else {
+                div().id("list").flex_1().overflow_y_scroll().flex().flex_col().children(rows)
+            })
             .when(!self.store.groups.is_empty(), |d| {
-                d.child(div().text_color(rgb(0x90cdf4)).child("Groups"))
+                d.child(div().text_color(theme.link).child("Groups"))
                     .child(div().flex().flex_wrap().gap_3().children(groups))
             });
 
@@ -298,7 +663,7 @@ impl Render for Manager {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_color(rgb(0x90cdf4)).child(match &self.editing {
+            .child(div().text_color(theme.link).child(match &self.editing {
                 Some(k) => format!("Edit {k}"),
                 None => "New snippet".into(),
             }))
@@ -322,7 +687,7 @@ impl Render for Manager {
                             cx.notify();
                         }),
                     ))
-                    .child(div().text_color(rgb(0xa0aec0)).child(usage)),
+                    .child(div().text_color(theme.muted_foreground).child(usage)),
             )
             .child(
                 div().flex().gap_3().child("After inserting:").child(
@@ -370,29 +735,57 @@ impl Render for Manager {
                 div()
                     .flex()
                     .gap_2()
-                    .child(
-                        Button::new("save")
-                            .primary()
-                            .label("Save")
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                    )
-                    .child(
-                        Button::new("new")
-                            .label("New")
-                            .on_click(cx.listener(|this, _, window, cx| this.open(None, window, cx))),
-                    )
                     .when(self.editing.is_some(), |d| {
                         d.child(
                             Button::new("delete")
                                 .danger()
                                 .label(if self.delete_armed { "Really delete?" } else { "Delete" })
-                                .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
                         )
-                    }),
+                    })
+                    .child(div().flex_1())
+                    .child(Button::new("cancel").label("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                        this.status = "".into();
+                        this.close(cx);
+                    })))
+                    .child(
+                        Button::new("save")
+                            .primary()
+                            .label(if self.editing.is_some() { "Save" } else { "Create" })
+                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    ),
             )
-            .child(div().text_color(rgb(0xa0aec0)).child(self.status.clone()));
+            .child(div().text_color(theme.muted_foreground).child(self.status.clone()));
 
-        div().size_full().flex().gap_4().p_3().bg(rgb(0x1a2029)).text_color(rgb(0xe2e8f0)).child(list).child(form)
+        // With no form open, the right side says how to get one.
+        let placeholder = div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.secondary)
+            .text_color(theme.muted_foreground)
+            .child(Icon::new(IconName::FileText).size(px(40.)))
+            .child("Pick a snippet on the left, or click New")
+            .when(!self.status.is_empty(), |d| d.child(self.status.clone()));
+
+        div()
+            .key_context(CONTEXT)
+            .on_action(|_: &Close, _, cx| cx.quit())
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header_bar(cx))
+            .child(div().flex_1().min_h_0().flex().gap_4().p_3().child(list).child(match self.pane {
+                Pane::Form => form.into_any_element(),
+                Pane::Settings => self.render_settings(cx).into_any_element(),
+                Pane::Empty => placeholder.into_any_element(),
+            }))
     }
 }
 
@@ -408,6 +801,12 @@ fn usage_line(s: &Snippet) -> String {
     }
 }
 
+/// Take the system's light or dark style, with GNOME's rounded window corners.
+fn follow_system(window: &mut Window, cx: &mut App) {
+    Theme::sync_system_appearance(Some(window), cx);
+    Theme::update(cx, |t| t.window_radius = px(12.));
+}
+
 pub fn run() -> ExitCode {
     let store = match Store::load() {
         Ok(s) => s,
@@ -416,15 +815,23 @@ pub fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    gpui_platform::application().run(move |cx: &mut App| {
+    // The bundled icons draw the title bar buttons and the empty list.
+    gpui_platform::application().with_assets(gpui_kit_assets::Assets).run(move |cx: &mut App| {
         gpui_component::init(cx);
+        cx.bind_keys([KeyBinding::new("escape", Close, Some(CONTEXT))]);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(980.), px(620.)), cx))),
             app_id: Some("texpander".into()),
-            ..Default::default()
+            // See-through, so the rounded corners and the shadow show.
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            window_decorations: Some(gpui::WindowDecorations::Client),
+            ..TitleBar::window_options()
         };
         cx.open_window(options, |window, cx| {
             window.set_window_title("Texpander snippets");
+            // Follow the system's light or dark style, now and when it changes.
+            follow_system(window, cx);
+            window.observe_window_appearance(follow_system).detach();
             let manager = cx.new(|cx| Manager::new(store, window, cx));
             cx.new(|cx| Root::new(manager, window, cx))
         })

@@ -33,6 +33,7 @@ mod clip;
 mod emoji;
 mod espanso;
 mod evdev;
+mod gsettings;
 mod input_source;
 mod manager;
 mod picker;
@@ -60,6 +61,9 @@ const USAGE: &str = "usage:
                                                  punctuation (strict) or at once (loose)
       --case sensitive|insensitive               typed keyword must match case, or not
       --html                                     content is HTML, inserted as rich text
+  texpander update [options] <keyword> <content> [name] [group]
+                                                 replace a snippet (add's options), keeping
+                                                 its creation time and use count
   texpander rm <keyword>
   texpander defaults [--match strict|loose] [--case sensitive|insensitive]
                                                  show or set what snippets use by default
@@ -86,6 +90,11 @@ fn main() -> ExitCode {
         ["list"] => Store::load().map_err(with_path).map(|s| println!("{}", serde_json::to_string_pretty(&s).unwrap())),
         ["add", rest @ ..] => match parse_add(rest) {
             Ok((snippet, rest)) if (2..=4).contains(&rest.len()) => add(snippet),
+            Ok(_) => return usage(),
+            Err(e) => return bad_option(&e),
+        },
+        ["update", rest @ ..] => match parse_add(rest) {
+            Ok((snippet, rest)) if (2..=4).contains(&rest.len()) => update(snippet),
             Ok(_) => return usage(),
             Err(e) => return bad_option(&e),
         },
@@ -214,6 +223,16 @@ fn parse_add<'a, 'b>(args: &'a [&'b str]) -> Result<(Snippet, &'a [&'b str]), St
 fn add(snippet: Snippet) -> std::io::Result<()> {
     let mut store = Store::load().map_err(with_path)?;
     store.add(snippet)?;
+    store.save().map_err(with_path)
+}
+
+fn update(mut snippet: Snippet) -> std::io::Result<()> {
+    let mut store = Store::load().map_err(with_path)?;
+    let i = store
+        .find(&snippet.keyword)
+        .ok_or_else(|| std::io::Error::other(format!("no snippet {:?}", snippet.keyword)))?;
+    snippet.enabled = store.snippets[i].enabled; // the CLI has no switch for it, so keep it
+    store.update(i, snippet)?;
     store.save().map_err(with_path)
 }
 

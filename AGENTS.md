@@ -15,6 +15,27 @@ cargo test
 
 Send build output to a file and read only the tail or the errors.
 
+## Snippets from the command line
+
+Agents can create, read, update and delete the user's snippets with the CLI. Each command
+re-reads and writes `~/.config/texpander/snippets.json` at once, so it is safe while the manager
+or the picker is open.
+
+```sh
+texpander list                                   # read: every snippet as JSON
+texpander add [options] <keyword> <content> [name] [group]     # create
+texpander update [options] <keyword> <content> [name] [group]  # update: replaces the snippet
+texpander rm <keyword>                           # delete
+```
+
+Options for `add` and `update`: `--switch en|vi`, `--match strict|loose`,
+`--case sensitive|insensitive`, `--html`. `update` replaces every field you can pass, so pass
+all of them again, not only the one that changes. It keeps the creation time, use count and
+the enabled state. `add` fails if the keyword exists, and `update` fails if it does not.
+Quote the content in single quotes, so the shell does not touch `#{...}` variables. Ask
+before deleting a snippet, because `rm` cannot be undone (`texpander backups` and `restore`
+can bring an older file back).
+
 ## Rules
 
 - Texpander is triggered only two ways: typing a keyword by hand, or searching and picking in

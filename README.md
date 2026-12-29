@@ -27,7 +27,7 @@ it passes the tests and the GNOME Shell sandbox but has not been tried on a real
 | TEX-7 | Insert by clipboard paste through the GNOME Shell extension, clipboard put back after | Built |
 | TEX-8 | Terminals paste with Ctrl+Shift+V, chosen by window class | Built |
 | TEX-9 | Zalem wheel slice ([contrib/zalem/texpander.js](contrib/zalem/texpander.js)) | Built, still to copy into Zalem |
-| TEX-10 | CLI: `pick`, `add`, `rm`, `list`, `manage`, `import`, `pick --json` | Done |
+| TEX-10 | CLI: `pick`, `add`, `update`, `rm`, `list`, `manage`, `import`, `pick --json` | Done |
 | TEX-11 | Variables: clipboard, date and time, cursor, input, combo | Done |
 | TEX-12 | Snippet manager window | Done |
 | TEX-13 | Beeftext import | Built, still to check with a real Beeftext export |
@@ -46,6 +46,8 @@ it passes the tests and the GNOME Shell sandbox but has not been tried on a real
 | TEX-26 | Automatic backups, backup, restore and export | Done |
 | TEX-27 | Usage stats: last used, use count, sort by use | Done |
 | TEX-28 | espanso import | Built, still to check with real espanso files |
+| TEX-29 | Desktop launcher and icon: "Texpander" in the app search opens the manager | Built |
+| TEX-30 | Manager window: title bar, system light or dark, Esc closes, New and Settings buttons, a settings pane for every setting | Built |
 
 ### Not yet tried on a real desktop
 
@@ -297,7 +299,11 @@ cargo build --release
 install -Dm755 target/release/texpander ~/.local/bin/texpander
 cp -r gnome-extension/texpander@vquand.github.io ~/.local/share/gnome-shell/extensions/
 glib-compile-schemas ~/.local/share/gnome-shell/extensions/texpander@vquand.github.io/schemas
+install -Dm644 contrib/texpander.desktop ~/.local/share/applications/texpander.desktop
+install -Dm644 contrib/texpander.png ~/.local/share/icons/hicolor/256x256/apps/texpander.png
 ```
+
+The desktop entry puts "Texpander" in the app search; it opens the snippet manager.
 
 Log out and back in (Wayland can't reload GNOME Shell), then
 `gnome-extensions enable texpander@vquand.github.io`. The extension needs GNOME Shell 45 or newer.
@@ -334,6 +340,7 @@ texpander add ";sig" "Best regards," "Signature" Work   # keyword, content, name
 texpander add --switch vi ";xc" "Xin chào " "Hello"     # switch to Vietnamese after inserting
 texpander add --match loose --case insensitive "omw" "on my way"  # expands at once, any case
 texpander defaults --match strict --case sensitive      # what snippets use when they don't say
+texpander update ";sig" "Kind regards," "Signature" Work  # replace it, keeping its use count
 texpander rm ";sig"
 texpander list                                          # the store as JSON
 texpander manage                                        # the snippet manager window
